@@ -145,7 +145,7 @@ export function normalizeSeriesItem(item) {
     id: item.id ?? createId(),
     name,
     content_type: contentType,
-    type: contentType === 'movie' ? 'Outros' : (ALLOWED_ORIGINS.has(item.type) ? item.type : 'Outros'),
+    type: ALLOWED_ORIGINS.has(item.type) ? item.type : 'Outros',
     genres: [...new Set(genres)],
     platform: serializePlatforms(platforms),
     synopsis: String(item.synopsis || '').trim().slice(0, 4000),
@@ -157,4 +157,139 @@ export function normalizeSeriesItem(item) {
   delete normalized.genre;
   delete normalized.platforms;
   return normalized;
+}
+
+// Converte códigos ISO 3166-1 (TMDB, AniList, TVmaze) para as origens do JustList.
+export function mapOriginCountry(originCountries) {
+  const codes = (Array.isArray(originCountries) ? originCountries : []).filter(Boolean);
+  if (codes.length === 0) return '';
+  if (codes.includes('KR')) return 'Coreia';
+  if (codes.includes('CN') || codes.includes('TW') || codes.includes('HK')) return 'China';
+  if (codes.includes('TR')) return 'Turquia';
+  if (codes.includes('JP')) return 'Japão';
+  if (codes.includes('US')) return 'EUA';
+  if (codes.includes('ES')) return 'Espanha';
+  return 'Outros';
+}
+
+const HTML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", '#039': "'", nbsp: ' ' };
+
+// Sinopses do TVmaze vêm com <p>/<b> e as do AniList podem trazer <br>/<i>.
+// O resultado vai para textarea.value, nunca para innerHTML.
+export function stripHtml(value) {
+  return String(value || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>/gi, '\n\n')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&(amp|lt|gt|quot|#0?39|nbsp);/g, (_, name) => HTML_ENTITIES[name])
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+// Gêneros fixos do AniList -> gêneros do JustList (Ecchi fica de fora; Hentai é filtrado na query).
+const ANILIST_GENRE_MAP = {
+  Action: 'Ação',
+  Adventure: 'Ação',
+  Comedy: 'Comédia',
+  Drama: 'Drama',
+  Fantasy: 'Fantasia',
+  Supernatural: 'Fantasia',
+  'Mahou Shoujo': 'Fantasia',
+  'Sci-Fi': 'Ficção científica',
+  Mecha: 'Ficção científica',
+  Horror: 'Terror',
+  Mystery: 'Detetive',
+  Psychological: 'Suspense',
+  Thriller: 'Suspense',
+  Romance: 'Romance',
+  'Slice of Life': 'Vida',
+  Sports: 'Esportes',
+  Music: 'Outros',
+};
+
+// Gêneros do TVmaze -> gêneros do JustList (Anime e Adult ficam de fora).
+const TVMAZE_GENRE_MAP = {
+  Action: 'Ação',
+  Adventure: 'Ação',
+  Comedy: 'Comédia',
+  Crime: 'Crime',
+  Drama: 'Drama',
+  Children: 'Família',
+  Family: 'Família',
+  Fantasy: 'Fantasia',
+  Supernatural: 'Fantasia',
+  'Science-Fiction': 'Ficção científica',
+  History: 'Histórico',
+  Horror: 'Terror',
+  Legal: 'Direito',
+  Medical: 'Médico',
+  Mystery: 'Detetive',
+  Thriller: 'Suspense',
+  Espionage: 'Suspense',
+  Romance: 'Romance',
+  Sports: 'Esportes',
+  War: 'Militar',
+  Music: 'Outros',
+  Western: 'Outros',
+  DIY: 'Outros',
+  Food: 'Outros',
+  Nature: 'Outros',
+  Travel: 'Outros',
+};
+
+function mapGenreNames(names, map) {
+  if (!Array.isArray(names)) return [];
+  return [...new Set(names.map(name => map[name]).filter(Boolean))];
+}
+
+const parseYear = value => {
+  const year = Number.parseInt(String(value ?? '').slice(0, 4), 10);
+  return Number.isInteger(year) ? year : null;
+};
+
+// Resultado normalizado de uma busca de reserva. `trailer` fica pronto para a futura coluna trailer_key.
+export function mapAniListMedia(media) {
+  if (!media || typeof media !== 'object') return null;
+  const title = media.title || {};
+  const name = String(title.english || title.romaji || title.native || '').trim();
+  if (!name) return null;
+  const original = [title.romaji, title.native].find(value => value && value !== name) || '';
+  const cover = media.coverImage || {};
+  const trailer = media.trailer && media.trailer.id
+    ? { id: String(media.trailer.id), site: String(media.trailer.site || '') }
+    : null;
+  return {
+    source: 'anilist',
+    id: media.id,
+    name,
+    originalName: original,
+    year: parseYear(media.startDate?.year) ?? parseYear(media.seasonYear),
+    synopsis: stripHtml(media.description),
+    genres: mapGenreNames(media.genres, ANILIST_GENRE_MAP),
+    origin: mapOriginCountry([media.countryOfOrigin]),
+    poster: normalizeImageUrl(cover.extraLarge || cover.large),
+    thumb: normalizeImageUrl(cover.medium || cover.large),
+    trailer,
+  };
+}
+
+export function mapTvmazeShow(show) {
+  if (!show || typeof show !== 'object') return null;
+  const name = String(show.name || '').trim();
+  if (!name) return null;
+  const image = show.image || {};
+  return {
+    source: 'tvmaze',
+    id: show.id,
+    name,
+    originalName: '',
+    year: parseYear(show.premiered),
+    synopsis: stripHtml(show.summary),
+    genres: mapGenreNames(show.genres, TVMAZE_GENRE_MAP),
+    origin: mapOriginCountry([show.network?.country?.code || show.webChannel?.country?.code]),
+    poster: normalizeImageUrl(image.original || image.medium),
+    thumb: normalizeImageUrl(image.medium || image.original),
+    trailer: null,
+  };
 }

@@ -2,15 +2,19 @@
 
 Lista pessoal multiusuário para organizar séries, filmes e animes. Cada conta autenticada tem sua própria lista: os registros de uma pessoa não aparecem para outra.
 
+Publicado em **https://justlist.dearkon.site/**.
+
 ## Recursos
 
 - busca e filtros por conteúdo, origem, gênero e plataforma;
 - visualização em grade ou lista e sorteio entre os resultados filtrados;
-- importação de metadados do TMDB para séries, filmes e animes;
+- importação de metadados do TMDB para séries, filmes e animes, com as plataformas disponíveis no Brasil marcadas automaticamente;
+- busca de reserva quando o TMDB não encontra o título: AniList para animes e TVmaze para séries (nesses casos as plataformas são marcadas manualmente);
+- origem (país) para séries, filmes e animes, exibida no card, nos detalhes e nos filtros;
 - pôster por arquivo ou URL, com validação, redimensionamento e conversão para WebP;
 - tema claro/escuro, layout responsivo e navegação por teclado;
 - filtros recolhíveis, ordenados alfabeticamente e idioma português/inglês (português por padrão);
-- autenticação por link mágico, sem senha;
+- login com Google ou por link mágico no e-mail, sem senha;
 - sessão persistida no navegador;
 - isolamento por usuário usando Supabase RLS;
 - build e deploy automatizados no GitHub Pages.
@@ -46,7 +50,9 @@ index.html                    marcação e componentes da interface
 src/app.js                    estado, autenticação, renderização e integrações
 src/styles.css                estilos e responsividade
 src/utils.js                  normalização, sanitização e utilitários puros
-test/utils.test.js             testes unitários
+test/utils.test.js            testes unitários
+public/                       logos, robots.txt e sitemap.xml
+supabase/functions/tmdb-proxy/  Edge Function que esconde a chave do TMDB
 supabase/multi-user-rls.sql   migração e políticas privadas por usuário
 supabase/year-filter.sql      coluna e índice opcionais para o filtro por ano
 supabase/remove-unused-series-columns.sql  limpeza opcional de colunas antigas
@@ -96,9 +102,12 @@ https://davilima11.github.io/project_justlist/
 Adicione às **Redirect URLs**:
 
 ```text
+https://justlist.dearkon.site/
 https://davilima11.github.io/project_justlist/
 http://localhost:5173/
 ```
+
+Se o site principal for o domínio próprio, use `https://justlist.dearkon.site/` também como **Site URL**.
 
 ### 5. Escolher a conta dona dos registros antigos
 
@@ -152,7 +161,7 @@ Essa alteração não muda as políticas RLS: o `user_id` continua separando as 
 
 ### 8.2. Remover colunas antigas não utilizadas
 
-O site utiliza apenas `id`, `name`, `type`, `genres`, `platform`, `synopsis`, `poster`, `created_at`,
+O site utiliza apenas `id`, `name`, `type` (origem), `genres`, `platform`, `synopsis`, `poster`, `created_at`,
 `content_type`, `year` e `user_id`. As colunas `tmdb_id`, `author`, `chapters`, `current_chapter`,
 `reading_status` e `publication_status` não são usadas.
 
@@ -165,7 +174,7 @@ Depois de aplicar o SQL:
 
 1. Faça merge da branch para `main`.
 2. Em **Settings → Pages**, selecione **GitHub Actions** como origem.
-3. Em **Actions**, aguarde o workflow `Deploy to GitHub Pages` terminar com sucesso.
+3. Em **Actions**, aguarde o workflow `Deploy JustList to GitHub Pages` terminar com sucesso.
 
 O workflow publica o diretório `dist/`, que é o build correto do Vite.
 
@@ -183,11 +192,17 @@ Visitantes sem login não visualizam a lista privada. Ao sair da conta, os títu
 
 ## Sessão persistente
 
-O login fica persistido no navegador e continua ativo após recarregar a página, até o usuário sair ou a sessão expirar. Como o GitHub Pages usa a origem compartilhada `davilima11.github.io`, publique o site em um domínio próprio dedicado quando possível para isolar melhor o armazenamento da sessão.
+O login fica persistido no navegador e continua ativo após recarregar a página, até o usuário sair ou a sessão expirar. Como o GitHub Pages usa a origem compartilhada `davilima11.github.io`, prefira acessar pelo domínio próprio `justlist.dearkon.site`, que isola melhor o armazenamento da sessão.
+
+## Projeto Supabase pausado
+
+No plano gratuito, o Supabase pausa projetos após 7 dias sem atividade. Os sintomas são a lista vazia e erros de rede ao entrar. Para reativar, abra o projeto no painel do Supabase e clique em **Restore project**; os dados são mantidos e a restauração leva alguns minutos.
 
 ## GitHub Pages
 
 O workflow publica `dist/` após cada push na branch `main`. Em **Settings → Pages → Build and deployment**, selecione **GitHub Actions** como origem. Isso é necessário porque o Vite precisa executar o build antes da publicação.
+
+O domínio próprio `justlist.dearkon.site` é configurado em **Settings → Pages → Custom domain**.
 
 ## Integrações e chaves públicas
 
@@ -201,5 +216,13 @@ Para configurar o proxy, veja
 [`supabase/functions/tmdb-proxy/README.md`](supabase/functions/tmdb-proxy/README.md).
 URLs de pôster continuam sendo carregadas diretamente do `image.tmdb.org`; somente
 as chamadas à API (`/search`, `/tv/{id}`, `/movie/{id}`, `/watch/providers`) passam
-pelo proxy. Conteúdo dinâmico é escapado antes de entrar no HTML e a página aplica
-uma Content Security Policy restritiva.
+pelo proxy.
+
+A busca de reserva chama direto do navegador o AniList (`https://graphql.anilist.co`)
+e o TVmaze (`https://api.tvmaze.com`), que não exigem chave. Esses dois hosts são os
+únicos liberados, além do Supabase, no `connect-src` da Content Security Policy do
+`index.html`. Se o AniList limitar as buscas (HTTP 429), o app espera o tempo indicado
+antes de tentar de novo.
+
+Conteúdo dinâmico de todas as fontes é escapado antes de entrar no HTML e a página
+aplica uma Content Security Policy restritiva.

@@ -1118,6 +1118,11 @@ nav {
 }
 
 .badge-type { background: var(--accent-dim); color: var(--accent-text); }
+.badge-flag { margin-right: 0.3em; }
+/* O Windows não desenha bandeiras emoji (mostra "us", "kr"…); no desktop fica só o nome. */
+@media (hover: hover) and (pointer: fine) {
+  .badge-flag { display: none; }
+}
 .badge-platform { background: var(--bg-filter); color: var(--text-muted); box-shadow: inset 0 0 0 1px var(--border); }
 .badge-genre { background: var(--bg-filter); color: var(--text-dim); }
 .badge-more { background: var(--bg-filter); color: var(--text-dim); box-shadow: inset 0 0 0 1px var(--border); font-weight: 600; }
@@ -1864,6 +1869,32 @@ body.modal-open .fab { display: none; }
   text-overflow: ellipsis;
 }
 .tmdb-empty { padding: 14px; text-align: center; font-size: 13px; color: var(--text-dim); }
+.tmdb-result-source {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+.tmdb-fallback-button {
+  display: block;
+  width: 100%;
+  padding: 11px 10px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-text);
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--border);
+  text-align: center;
+  cursor: pointer;
+  transition: background-color var(--transition);
+}
+.tmdb-fallback-button:focus-visible { outline-offset: -2px; background: var(--bg-card-hover); }
 
 /* ── DETALHE ── */
 .detail-modal { max-width: 500px; }
@@ -2276,7 +2307,8 @@ html.vt-reveal::view-transition-new(root) { animation: vtBlurIn 380ms var(--ease
 
   .poster-upload-area:hover { border-color: var(--accent-line); background: var(--accent-dim); }
   .poster-remove-btn:hover { background: rgba(220,38,38,0.45); color: #fff; }
-  .tmdb-result:hover { background: var(--bg-card-hover); }
+  .tmdb-result:hover,
+  .tmdb-fallback-button:hover { background: var(--bg-card-hover); }
 
   .content-type-option:hover {
     transform: translateY(-2px);

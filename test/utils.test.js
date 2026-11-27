@@ -7,11 +7,15 @@ import {
   getContentType,
   getContentTypeLabel,
   getSeriesPlatforms,
+  mapAniListMedia,
+  mapOriginCountry,
+  mapTvmazeShow,
   normalizeImageUrl,
   normalizePlatformName,
   normalizeSeriesItem,
   normalizeSeriesName,
   serializePlatforms,
+  stripHtml,
 } from '../src/utils.js';
 
 test('escapeHtml preserva valores numéricos e escapa marcação', () => {
@@ -76,12 +80,87 @@ test('normalizeSeriesItem valida nome, origem e ano', () => {
   assert.deepEqual(series.genres, ['Drama']);
   assert.equal('genre' in series, false);
 
-  const movie = normalizeSeriesItem({ id: 2, name: 'Duna', content_type: 'filme', type: 'Coreia', year: 2021 });
+  const movie = normalizeSeriesItem({ id: 2, name: 'Parasita', content_type: 'filme', type: 'Coreia', year: 2021 });
   assert.equal(movie.content_type, 'movie');
-  assert.equal(movie.type, 'Outros');
+  assert.equal(movie.type, 'Coreia');
   assert.equal(movie.year, 2021);
 
   const anime = normalizeSeriesItem({ id: 3, name: 'Naruto', content_type: 'anime', type: 'Japão', poster: 'javascript:alert(1)' });
   assert.equal(anime.type, 'Japão');
   assert.equal(anime.poster, '');
+});
+
+test('stripHtml remove tags, decodifica entidades e preserva quebras de parágrafo', () => {
+  assert.equal(stripHtml('<p><b>Goblin</b> &amp; a noiva</p><p>Parte 2</p>'), 'Goblin & a noiva\n\nParte 2');
+  assert.equal(stripHtml('Linha 1<br>Linha 2<br />\n<i>Fonte</i> &quot;x&quot; &#039;y&#39;'), 'Linha 1\nLinha 2\n\nFonte "x" \'y\'');
+  assert.equal(stripHtml('&lt;script&gt;'), '<script>');
+  assert.equal(stripHtml(null), '');
+});
+
+test('mapOriginCountry converte códigos ISO para as origens do JustList', () => {
+  assert.equal(mapOriginCountry(['JP']), 'Japão');
+  assert.equal(mapOriginCountry(['KR']), 'Coreia');
+  assert.equal(mapOriginCountry(['TW']), 'China');
+  assert.equal(mapOriginCountry(['US']), 'EUA');
+  assert.equal(mapOriginCountry(['GB']), 'Outros');
+  assert.equal(mapOriginCountry([undefined]), '');
+  assert.equal(mapOriginCountry(null), '');
+});
+
+test('mapAniListMedia normaliza título, ano, gêneros, pôster e trailer', () => {
+  const anime = mapAniListMedia({
+    id: 21,
+    title: { romaji: 'Sousou no Frieren', english: 'Frieren: Beyond Journey’s End', native: '葬送のフリーレン' },
+    description: 'Uma elfa maga.<br><br>(Fonte: <i>Crunchyroll</i>)',
+    genres: ['Adventure', 'Action', 'Fantasy', 'Ecchi', 'Slice of Life'],
+    countryOfOrigin: 'JP',
+    startDate: { year: 2023 },
+    coverImage: { extraLarge: 'https://s4.anilist.co/xl.jpg', medium: 'http://s4.anilist.co/m.jpg' },
+    trailer: { id: 'abc123', site: 'youtube' },
+  });
+  assert.equal(anime.source, 'anilist');
+  assert.equal(anime.name, 'Frieren: Beyond Journey’s End');
+  assert.equal(anime.originalName, 'Sousou no Frieren');
+  assert.equal(anime.year, 2023);
+  assert.equal(anime.synopsis, 'Uma elfa maga.\n\n(Fonte: Crunchyroll)');
+  assert.deepEqual(anime.genres, ['Ação', 'Fantasia', 'Vida']);
+  assert.equal(anime.origin, 'Japão');
+  assert.equal(anime.poster, 'https://s4.anilist.co/xl.jpg');
+  assert.equal(anime.thumb, '');
+  assert.deepEqual(anime.trailer, { id: 'abc123', site: 'youtube' });
+
+  const romajiOnly = mapAniListMedia({ title: { romaji: 'Mushishi' }, seasonYear: 2005, trailer: null });
+  assert.equal(romajiOnly.name, 'Mushishi');
+  assert.equal(romajiOnly.originalName, '');
+  assert.equal(romajiOnly.year, 2005);
+  assert.equal(romajiOnly.trailer, null);
+  assert.equal(mapAniListMedia({ title: {} }), null);
+});
+
+test('mapTvmazeShow lê país da emissora ou do streaming e limpa a sinopse', () => {
+  const show = mapTvmazeShow({
+    id: 1,
+    name: 'Under the Dome',
+    premiered: '2013-06-24',
+    summary: '<p><b>Under the Dome</b> é sobre uma cidade presa.</p>',
+    genres: ['Drama', 'Science-Fiction', 'Thriller', 'Anime'],
+    network: { country: { code: 'US' } },
+    image: { medium: 'https://static.tvmaze.com/m.jpg', original: 'https://static.tvmaze.com/o.jpg' },
+  });
+  assert.equal(show.source, 'tvmaze');
+  assert.equal(show.year, 2013);
+  assert.equal(show.synopsis, 'Under the Dome é sobre uma cidade presa.');
+  assert.deepEqual(show.genres, ['Drama', 'Ficção científica', 'Suspense']);
+  assert.equal(show.origin, 'EUA');
+  assert.equal(show.poster, 'https://static.tvmaze.com/o.jpg');
+  assert.equal(show.thumb, 'https://static.tvmaze.com/m.jpg');
+  assert.equal(show.trailer, null);
+
+  const web = mapTvmazeShow({ name: 'Kingdom', network: null, webChannel: { country: { code: 'KR' } }, image: null, premiered: null });
+  assert.equal(web.origin, 'Coreia');
+  assert.equal(web.poster, '');
+  assert.equal(web.year, null);
+
+  const global = mapTvmazeShow({ name: 'Global', webChannel: { name: 'Netflix', country: null } });
+  assert.equal(global.origin, '');
 });

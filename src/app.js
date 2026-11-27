@@ -6,6 +6,9 @@ import {
   getContentType,
   getSeriesPlatforms,
   isRemovedPlatformName,
+  mapAniListMedia,
+  mapOriginCountry,
+  mapTvmazeShow,
   normalizeImageUrl,
   normalizePlatformName,
   normalizeSeriesItem,
@@ -152,17 +155,6 @@ let pendingTmdb = null; // {year} para preservar o ano importado do TMDB
 let tmdbSearchTimer = null;
 let tmdbLastQuery = '';
 let searchRenderTimer = null;
-
-function mapTmdbCountry(originCountries) {
-  if (!Array.isArray(originCountries) || originCountries.length === 0) return '';
-  if (originCountries.includes('KR')) return 'Coreia';
-  if (originCountries.includes('CN') || originCountries.includes('TW') || originCountries.includes('HK')) return 'China';
-  if (originCountries.includes('TR')) return 'Turquia';
-  if (originCountries.includes('JP')) return 'Japão';
-  if (originCountries.includes('US')) return 'EUA';
-  if (originCountries.includes('ES')) return 'Espanha';
-  return 'Outros';
-}
 
 function mapTmdbGenres(genres) {
   if (!Array.isArray(genres)) return [];
@@ -371,16 +363,9 @@ function updateContentTypeFormUI(contentType, editing = false) {
   const isMovie = normalized === 'movie';
   const isAnime = normalized === 'anime';
   const select = document.getElementById('inputContentType');
-  const originGroup = document.getElementById('originFormGroup');
   const originSelect = document.getElementById('inputType');
   if (select) select.value = normalized;
 
-  if (originGroup) originGroup.style.display = isMovie ? 'none' : '';
-  if (originSelect) {
-    originSelect.required = !isMovie;
-    originSelect.setAttribute('aria-required', String(!isMovie));
-  }
-  if (isMovie && originSelect) originSelect.value = 'Outros';
   if (isAnime && originSelect && !originSelect.value) originSelect.value = 'Japão';
 
   const typeLabel = translateContentType(normalized).toLowerCase();
@@ -429,27 +414,25 @@ async function tmdbSearch(query) {
   catalogSearchController = controller;
   tmdbLastQuery = `${contentType}:${query}`;
   const requestKey = tmdbLastQuery;
+  fallbackResults = [];
   spinner.classList.add('visible');
   resultsBox.setAttribute('aria-busy', 'true');
 
-  const skelRow = `<div class="tmdb-skel-row">
-    <div class="tmdb-skel-poster skeleton"></div>
-    <div class="tmdb-skel-info">
-      <div class="skel-line skeleton" style="width:70%"></div>
-      <div class="skel-line skeleton" style="width:40%"></div>
-    </div>
-  </div>`;
-  resultsBox.innerHTML = skelRow.repeat(3);
+  resultsBox.innerHTML = RESULT_SKELETON_ROW.repeat(3);
   resultsBox.classList.add('visible');
 
   try {
     const data = await tmdbProxy(`search/${endpoint}`, { query, page: 1 }, controller.signal);
     if (requestKey !== tmdbLastQuery) return;
-    renderTmdbResults(data.results || [], false, contentType);
+    const results = data.results || [];
+    // TMDB vazio: anime e série caem direto na busca de reserva; filme fica só no TMDB.
+    if (results.length || !FALLBACK_SOURCES[contentType]) renderTmdbResults(results, false, contentType, query);
+    else await runFallbackSearch(query, contentType, controller, requestKey, 'empty');
   } catch (e) {
     if (e.name === 'AbortError' || requestKey !== tmdbLastQuery) return;
     console.error(e);
-    renderTmdbResults(null, true, contentType);
+    if (FALLBACK_SOURCES[contentType]) await runFallbackSearch(query, contentType, controller, requestKey, 'error');
+    else renderTmdbResults(null, true, contentType);
   } finally {
     if (requestKey === tmdbLastQuery) {
       spinner.classList.remove('visible');
@@ -459,10 +442,23 @@ async function tmdbSearch(query) {
   }
 }
 
-function renderTmdbResults(results, hasError, contentType = getFormContentType()) {
+const TMDB_ERROR_HTML = `<div class="tmdb-empty">Erro ao buscar no TMDB. Verifique sua conexão.</div>`;
+const RESULT_SKELETON_ROW = `<div class="tmdb-skel-row">
+    <div class="tmdb-skel-poster skeleton"></div>
+    <div class="tmdb-skel-info">
+      <div class="skel-line skeleton" style="width:70%"></div>
+      <div class="skel-line skeleton" style="width:40%"></div>
+    </div>
+  </div>`;
+const RESULT_POSTER_PLACEHOLDER = `<div class="tmdb-result-poster-placeholder">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+  </div>`;
+const resultSourceBadge = label => `<span class="tmdb-result-source">${escHtml(label)}</span>`;
+
+function renderTmdbResults(results, hasError, contentType = getFormContentType(), query = '') {
   const box = document.getElementById('tmdbResults');
   if (hasError) {
-    box.innerHTML = `<div class="tmdb-empty">Erro ao buscar no TMDB. Verifique sua conexão.</div>`;
+    box.innerHTML = TMDB_ERROR_HTML;
     box.classList.add('visible');
     return;
   }
@@ -475,9 +471,11 @@ function renderTmdbResults(results, hasError, contentType = getFormContentType()
   const isMovie = contentType === 'movie';
   const isAnime = contentType === 'anime';
   const typeLabel = isMovie ? 'Filme' : (isAnime ? 'Anime' : 'Série');
-  const placeholder = `<div class="tmdb-result-poster-placeholder">
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
-  </div>`;
+  const placeholder = RESULT_POSTER_PLACEHOLDER;
+  const fallback = FALLBACK_SOURCES[contentType];
+  const fallbackButton = fallback && query
+    ? `<button type="button" class="tmdb-fallback-button" data-fallback-search data-query="${escHtml(query)}" data-content-type="${escHtml(contentType)}">${escHtml(t('fallbackSearch', { source: fallback.label }))}</button>`
+    : '';
 
   box.innerHTML = results.slice(0, 8).map(r => {
     const resultId = Number.parseInt(r.id, 10);
@@ -486,7 +484,7 @@ function renderTmdbResults(results, hasError, contentType = getFormContentType()
     const originalName = isMovie ? r.original_title : r.original_name;
     const date = isMovie ? r.release_date : r.first_air_date;
     const year = date ? date.slice(0, 4) : '—';
-    const country = !isMovie && Array.isArray(r.origin_country) && r.origin_country.length
+    const country = Array.isArray(r.origin_country) && r.origin_country.length
       ? ` · ${r.origin_country.join(', ')}`
       : '';
     const original = originalName && originalName !== name ? ` · ${escHtml(originalName)}` : '';
@@ -500,9 +498,204 @@ function renderTmdbResults(results, hasError, contentType = getFormContentType()
         <div class="tmdb-result-name">${escHtml(name)}</div>
         <div class="tmdb-result-meta">${escHtml(year)} · ${escHtml(typeLabel)}${escHtml(country)}${original}</div>
       </div>
+      ${resultSourceBadge('TMDB')}
+    </button>`;
+  }).join('') + fallbackButton;
+  box.classList.add('visible');
+}
+
+// ── BUSCA DE RESERVA (AniList para anime, TVmaze para série) ──
+// Chamadas direto do navegador: as duas APIs são públicas, sem chave e com CORS liberado.
+const ANILIST_URL = 'https://graphql.anilist.co';
+const TVMAZE_URL = 'https://api.tvmaze.com';
+// trailer { id site } já vem na busca para a futura coluna trailer_key; por enquanto não é salvo.
+const ANILIST_SEARCH_QUERY = `query ($search: String) {
+  Page(perPage: 8) {
+    media(search: $search, type: ANIME, isAdult: false, sort: SEARCH_MATCH) {
+      id
+      title { romaji english native }
+      description(asHtml: false)
+      genres
+      countryOfOrigin
+      startDate { year }
+      seasonYear
+      coverImage { extraLarge large medium }
+      trailer { id site }
+    }
+  }
+}`;
+// Retry-After não é exposto via CORS na maioria das respostas; o padrão segue o que cada API documenta.
+const FALLBACK_SOURCES = {
+  anime: { id: 'anilist', label: 'AniList', defaultRetryAfter: 60 },
+  series: { id: 'tvmaze', label: 'TVmaze', defaultRetryAfter: 5 },
+};
+const fallbackCooldownUntil = {};
+let fallbackResults = [];
+
+function fallbackRateLimitError(seconds) {
+  const error = new Error('Fallback rate limited');
+  error.retryAfter = Math.max(1, Math.ceil(seconds));
+  return error;
+}
+
+async function fetchFallbackResults(contentType, query, signal) {
+  const source = FALLBACK_SOURCES[contentType];
+  // Durante o cooldown de um 429 nenhuma requisição sai, para não estender o bloqueio.
+  const waitMs = (fallbackCooldownUntil[source.id] || 0) - Date.now();
+  if (waitMs > 0) throw fallbackRateLimitError(waitMs / 1000);
+
+  const response = source.id === 'anilist'
+    ? await fetch(ANILIST_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ query: ANILIST_SEARCH_QUERY, variables: { search: query } }),
+      signal,
+    })
+    : await fetch(`${TVMAZE_URL}/search/shows?q=${encodeURIComponent(query)}`, { signal });
+
+  const data = await response.json().catch(() => null);
+  const rateLimited = response.status === 429
+    || (Array.isArray(data?.errors) && data.errors.some(error => error?.status === 429));
+  if (rateLimited) {
+    const retryAfter = Number.parseInt(response.headers.get('Retry-After'), 10) || source.defaultRetryAfter;
+    fallbackCooldownUntil[source.id] = Date.now() + retryAfter * 1000;
+    throw fallbackRateLimitError(retryAfter);
+  }
+  if (!response.ok || !data || data.errors?.length) throw new Error(`${source.label} failed (${response.status})`);
+
+  return source.id === 'anilist'
+    ? (data.data?.Page?.media || []).map(mapAniListMedia).filter(Boolean)
+    : (Array.isArray(data) ? data : []).slice(0, 8).map(item => mapTvmazeShow(item?.show)).filter(Boolean);
+}
+
+function renderFallbackRows(results, contentType) {
+  const typeLabel = contentType === 'anime' ? 'Anime' : 'Série';
+  const label = FALLBACK_SOURCES[contentType].label;
+  const offset = fallbackResults.length;
+  fallbackResults = fallbackResults.concat(results);
+  return results.map((r, index) => {
+    const meta = [r.year || '—', typeLabel, r.origin, r.originalName].filter(Boolean).join(' · ');
+    const posterHtml = r.thumb
+      ? `<img class="tmdb-result-poster" src="${escHtml(r.thumb)}" alt="" loading="lazy" decoding="async" />`
+      : RESULT_POSTER_PLACEHOLDER;
+    return `<button type="button" class="tmdb-result" data-fallback-index="${offset + index}">
+      ${posterHtml}
+      <div class="tmdb-result-info">
+        <div class="tmdb-result-name">${escHtml(r.name)}</div>
+        <div class="tmdb-result-meta">${escHtml(meta)}</div>
+      </div>
+      ${resultSourceBadge(label)}
     </button>`;
   }).join('');
+}
+
+// tmdbState: 'results' (veio do botão), 'empty' ou 'error' (busca automática).
+async function runFallbackSearch(query, contentType, controller, requestKey, tmdbState) {
+  const box = document.getElementById('tmdbResults');
+  const source = FALLBACK_SOURCES[contentType];
+  let html;
+  try {
+    const results = await fetchFallbackResults(contentType, query, controller.signal);
+    if (requestKey !== tmdbLastQuery) return;
+    html = results.length
+      ? renderFallbackRows(results, contentType)
+      : `<div class="tmdb-empty">${escHtml(t(tmdbState === 'empty' ? 'fallbackNoneBoth' : 'fallbackNone', { source: source.label }))}</div>`;
+  } catch (e) {
+    if (e?.name === 'AbortError' || requestKey !== tmdbLastQuery) return;
+    console.warn(`Não foi possível buscar no ${source.label}:`, e);
+    const message = e.retryAfter
+      ? t('fallbackRateLimited', { source: source.label, seconds: e.retryAfter })
+      : t('fallbackError', { source: source.label });
+    html = `<div class="tmdb-empty">${escHtml(message)}</div>`;
+  }
+
+  const slot = box.querySelector('[data-fallback-slot]');
+  if (slot) slot.outerHTML = html;
+  else box.innerHTML = (tmdbState === 'error' ? TMDB_ERROR_HTML : '') + html;
   box.classList.add('visible');
+}
+
+async function searchFallbackFromButton(button) {
+  const { query, contentType } = button.dataset;
+  const requestKey = tmdbLastQuery;
+  if (!FALLBACK_SOURCES[contentType] || requestKey !== `${contentType}:${query}`) return;
+
+  catalogSearchController?.abort();
+  const controller = new AbortController();
+  catalogSearchController = controller;
+  const box = document.getElementById('tmdbResults');
+  const spinner = document.getElementById('tmdbSearchSpinner');
+  spinner.classList.add('visible');
+  box.setAttribute('aria-busy', 'true');
+  button.outerHTML = `<div data-fallback-slot>${RESULT_SKELETON_ROW}</div>`;
+
+  try {
+    const firstNew = fallbackResults.length;
+    await runFallbackSearch(query, contentType, controller, requestKey, 'results');
+    // O botão sumiu do DOM: o foco vai para o primeiro resultado novo, ou volta para a busca.
+    if (requestKey === tmdbLastQuery) {
+      (box.querySelector(`[data-fallback-index="${firstNew}"]`) || document.getElementById('tmdbSearchInput')).focus();
+    }
+  } finally {
+    if (catalogSearchController === controller) {
+      catalogSearchController = null;
+      spinner.classList.remove('visible');
+      box.setAttribute('aria-busy', 'false');
+    }
+  }
+}
+
+function applyImportedOrigin(origin) {
+  if (!origin) return;
+  const typeSelect = document.getElementById('inputType');
+  typeSelect.value = Array.from(typeSelect.options).some(option => option.value === origin) ? origin : 'Outros';
+}
+
+function applyImportedGenres(genres) {
+  document.querySelectorAll('.genre-chip').forEach(chip => {
+    const selected = genres.includes(chip.dataset.value);
+    chip.classList.toggle('selected', selected);
+    chip.setAttribute('aria-pressed', String(selected));
+  });
+}
+
+function applyImportedPoster(poster) {
+  if (poster) {
+    currentPosterData = poster;
+    showPosterPreview(poster);
+  } else {
+    // Sem pôster na fonte: não herda o pôster do título anterior.
+    currentPosterData = null;
+    resetPosterUI();
+  }
+}
+
+// Os dados já vieram na busca, então escolher um resultado de reserva não faz nova requisição.
+function applyFallbackResult(result) {
+  if (!result) return;
+  const contentType = result.source === 'anilist' ? 'anime' : 'series';
+  const label = FALLBACK_SOURCES[contentType].label;
+  // Um detalhe do TMDB ainda carregando não pode sobrescrever o que foi escolhido aqui.
+  catalogDetailController?.abort();
+  catalogDetailController = null;
+  document.getElementById('tmdbSearchSpinner').classList.remove('visible');
+
+  updateContentTypeFormUI(contentType, Boolean(editingId));
+  document.getElementById('inputName').value = result.name;
+  applyImportedOrigin(result.origin);
+  document.getElementById('inputSynopsis').value = result.synopsis;
+  applyImportedGenres(result.genres);
+  applyImportedPoster(result.poster);
+  pendingTmdb = { year: result.year };
+
+  // As fontes de reserva não informam plataformas: a seleção atual fica como está.
+  setTmdbPlatformStatus(t('fallbackPlatformsManual', { source: label }));
+  const searchInput = document.getElementById('tmdbSearchInput');
+  searchInput.value = '';
+  document.getElementById('tmdbResults').classList.remove('visible');
+  // O resultado clicado sumiu com a lista: sem isto o foco cai no body, fora do modal.
+  searchInput.focus();
+  showToast(t('fallbackImported', { source: label }), 'success');
 }
 
 function invalidateCatalogRequests() {
@@ -529,6 +722,11 @@ async function selectTmdbResult(tmdbId, contentType = getFormContentType()) {
   const spinner = document.getElementById('tmdbSearchSpinner');
   const normalizedType = contentType === 'movie' ? 'movie' : (contentType === 'anime' ? 'anime' : 'series');
   const endpoint = normalizedType === 'movie' ? 'movie' : 'tv';
+  // Uma busca de reserva ainda pendente não pode reaparecer e sobrescrever este título.
+  catalogSearchController?.abort();
+  catalogSearchController = null;
+  tmdbLastQuery = '';
+  box.setAttribute('aria-busy', 'false');
   catalogDetailController?.abort();
   const controller = new AbortController();
   catalogDetailController = controller;
@@ -550,36 +748,15 @@ async function selectTmdbResult(tmdbId, contentType = getFormContentType()) {
     updateContentTypeFormUI(normalizedType, Boolean(editingId));
     document.getElementById('inputName').value = normalizedType === 'movie' ? (d.title || '') : (d.name || '');
 
-    // A origem é preenchida para séries e animes. Filmes não exibem nem exigem esse campo.
-    if (normalizedType === 'series' || normalizedType === 'anime') {
-      const countryCodes = d.origin_country || [];
-      const typeMapped = mapTmdbCountry(countryCodes);
-      if (typeMapped) {
-        const typeSelect = document.getElementById('inputType');
-        typeSelect.value = Array.from(typeSelect.options).some(option => option.value === typeMapped)
-          ? typeMapped
-          : 'Outros';
-      }
-    }
+    // Filmes antigos do TMDB podem vir sem origin_country; aí vale o país de produção.
+    const countryCodes = d.origin_country?.length
+      ? d.origin_country
+      : (d.production_countries || []).map(country => country.iso_3166_1);
+    applyImportedOrigin(mapOriginCountry(countryCodes));
 
     document.getElementById('inputSynopsis').value = d.overview || '';
-
-    const mappedGenres = mapTmdbGenres(d.genres || []);
-    document.querySelectorAll('.genre-chip').forEach(chip => {
-      const selected = mappedGenres.includes(chip.dataset.value);
-      chip.classList.toggle('selected', selected);
-      chip.setAttribute('aria-pressed', String(selected));
-    });
-
-    if (d.poster_path) {
-      const poster = normalizeImageUrl(`${TMDB_IMG_POSTER}${d.poster_path}`);
-      currentPosterData = poster;
-      showPosterPreview(poster);
-    } else {
-      // Sem pôster no TMDB: não herda o pôster do título anterior.
-      currentPosterData = null;
-      resetPosterUI();
-    }
+    applyImportedGenres(mapTmdbGenres(d.genres || []));
+    applyImportedPoster(d.poster_path ? normalizeImageUrl(`${TMDB_IMG_POSTER}${d.poster_path}`) : '');
 
     const date = normalizedType === 'movie' ? d.release_date : d.first_air_date;
     const importedYear = Number.parseInt((date || '').slice(0, 4), 10);
@@ -1307,14 +1484,13 @@ function renderCard(s, idx) {
   const contentType = getContentType(s);
   const contentTypeLabel = translateContentType(getContentType(s));
   const contentTypeBadge = `<span class="badge badge-content-type" data-content-type="${escHtml(contentType)}">${escHtml(contentTypeLabel)}</span>`;
-  const hasOrigin = contentType !== 'movie';
-  const flag = hasOrigin ? (COUNTRY_FLAG[s.type] || '') : '';
+  const flag = COUNTRY_FLAG[s.type] || '';
   const year = getSeriesYear(s);
   const yearBadgeGrid = year ? `<span class="badge badge-year">${escHtml(year)}</span>` : '';
   const platforms = getSeriesPlatforms(s);
 
-  const originBadge = hasOrigin && s.type
-    ? `<span class="badge badge-type" title="Origem: ${escHtml(translateValue(s.type))}">${flag ? `${flag} ` : ''}${escHtml(translateValue(s.type))}</span>`
+  const originBadge = s.type
+    ? `<span class="badge badge-type" title="Origem: ${escHtml(translateValue(s.type))}">${flag ? `<span class="badge-flag" aria-hidden="true">${flag}</span>` : ''}${escHtml(translateValue(s.type))}</span>`
     : '';
 
   const platformBadges = platforms.map(platform =>
@@ -1463,9 +1639,7 @@ function getFiltered() {
       if (!normalizeSeriesName(s.name).includes(q)) return false;
     }
     if (filters.contentType.length && !filters.contentType.includes(getContentType(s))) return false;
-    // O filtro de origem se aplica a todos os conteúdos, exceto filmes.
-    const sHasOrigin = getContentType(s) !== 'movie';
-    if (filters.type.length && (!sHasOrigin || !filters.type.includes(s.type))) return false;
+    if (filters.type.length && !filters.type.includes(s.type)) return false;
     // Gêneros combinados usam a lógica "E": o item precisa conter todos os gêneros selecionados.
     if (filters.genre.length && !filters.genre.every(g => genres.includes(g))) return false;
     if (filters.platform.length && !filters.platform.some(platform => platforms.includes(platform))) return false;
@@ -1799,8 +1973,7 @@ async function saveSeries() {
 
   const name = document.getElementById('inputName').value.trim();
   const contentType = getFormContentType();
-  const selectedType = document.getElementById('inputType').value;
-  const type = contentType === 'movie' ? 'Outros' : selectedType;
+  const type = document.getElementById('inputType').value;
   const synopsis = document.getElementById('inputSynopsis').value.trim();
   const genres = Array.from(document.querySelectorAll('.genre-chip.selected')).map(chip => chip.dataset.value);
   const platforms = Array.from(document.querySelectorAll('.platform-chip.selected')).map(chip => chip.dataset.value);
@@ -1828,7 +2001,7 @@ async function saveSeries() {
     return;
   }
 
-  if (contentType !== 'movie' && !type) { showToast('Selecione a origem.', 'error'); return; }
+  if (!type) { showToast('Selecione a origem.', 'error'); return; }
   if (genres.length === 0) { showToast('Selecione pelo menos um gênero.', 'error'); return; }
   if (platforms.length === 0) { showToast('Selecione pelo menos uma plataforma.', 'error'); return; }
 
@@ -2154,7 +2327,7 @@ function openDetail(id, fromRandomDraw = false) {
       label: t('year'),
       value: detailYear
     } : null,
-    detailContentType !== 'movie' && s.type ? {
+    s.type ? {
       label: t('origin'),
       value: translateValue(s.type)
     } : null,
@@ -2416,6 +2589,18 @@ document.addEventListener('click', event => {
     return;
   }
 
+  const fallbackSearchButton = event.target.closest('[data-fallback-search]');
+  if (fallbackSearchButton) {
+    searchFallbackFromButton(fallbackSearchButton);
+    return;
+  }
+
+  const fallbackResult = event.target.closest('[data-fallback-index]');
+  if (fallbackResult) {
+    applyFallbackResult(fallbackResults[Number.parseInt(fallbackResult.dataset.fallbackIndex, 10)]);
+    return;
+  }
+
   const tmdbResult = event.target.closest('[data-tmdb-id]');
   if (tmdbResult) {
     selectTmdbResult(Number.parseInt(tmdbResult.dataset.tmdbId, 10), tmdbResult.dataset.contentType);
@@ -2506,9 +2691,7 @@ document.addEventListener('keydown', e => {
 
 // ── CONTENT TYPE INPUT ──
 document.getElementById('inputContentType').addEventListener('change', event => {
-  if (event.target.value !== 'movie') {
-    document.getElementById('inputType').value = '';
-  }
+  document.getElementById('inputType').value = '';
   invalidateCatalogRequests();
   pendingTmdb = null;
   document.getElementById('tmdbSearchInput').value = '';
