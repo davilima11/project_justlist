@@ -4,8 +4,13 @@ import {
   createId,
   escapeHtml as escHtml,
   getContentType,
+  getSeriesPlatforms,
+  isRemovedPlatformName,
   normalizeImageUrl,
+  normalizePlatformName,
+  normalizeSeriesItem,
   normalizeSeriesName,
+  serializePlatforms,
 } from './utils.js';
 import {
   applyLanguage,
@@ -21,18 +26,7 @@ import {
 let series = [];
 const YEAR_MIN_DEFAULT = 1900;
 const YEAR_MAX_DEFAULT = new Date().getFullYear();
-const DATA_PAGE_SIZE = 48;
-const REMOVED_PLATFORM_NAMES = new Set(['nexustoons', 'mubi', 'pluto tv', 'claro tv+', 'amazon channel']);
-
-function normalizePlatformName(value) {
-  const original = String(value || '').trim();
-  const name = original.toLocaleLowerCase('pt-BR');
-  if (!name) return '';
-  if (name.includes('universal+')) return 'Universal+';
-  if (REMOVED_PLATFORM_NAMES.has(name) || name.includes('amazon channel')) return '';
-  return original;
-}
-
+const DATA_PAGE_SIZE = 500;
 let filters = { contentType: [], type: [], genre: [], platform: [], year: { min: null, max: null } };
 let searchQuery = '';
 let currentView = 'grid';
@@ -51,12 +45,7 @@ let catalogDetailController = null;
 let formSessionId = 0;
 let currentUser = null;
 let isAuthReady = false;
-let isInitialDataLoad = true;
 let isRemoteDataWritable = false;
-let hasMoreRemoteData = false;
-let totalRemoteData = null;
-let remoteDataOffset = 0;
-let isLoadingMore = false;
 let availableYearRange = { min: YEAR_MIN_DEFAULT, max: YEAR_MAX_DEFAULT };
 let authDataRequestId = 0;
 let pendingDeleteId = null;
@@ -67,12 +56,32 @@ const FILTERS_COLLAPSED_KEY = 'justlist_filters_collapsed';
 const mobileSidebarMedia = window.matchMedia('(max-width: 768px)');
 
 // ── TMDB ──
-const TMDB_API_KEY = '4718b9fc7b347afb98df27f0c9e18ee9';
-const TMDB_BASE = 'https://api.themoviedb.org/3';
+// A chave da API nunca fica no bundle: as chamadas passam pela Edge Function
+// tmdb-proxy do Supabase (ver supabase/functions/tmdb-proxy/README.md).
+const TMDB_PROXY_URL =
+  import.meta.env?.VITE_TMDB_PROXY_URL ||
+  'https://vwrjxsietwsybvpxmdvg.supabase.co/functions/v1/tmdb-proxy';
 const TMDB_IMG_THUMB = 'https://image.tmdb.org/t/p/w185';
 const TMDB_IMG_POSTER = 'https://image.tmdb.org/t/p/w500';
-const TMDB_LANG = 'pt-BR';
 const TMDB_CACHE_KEY = 'justlist_tmdb_cache_v1';
+
+// O gateway do Supabase exige apikey + Authorization (verify_jwt); sem eles toda chamada volta 401.
+async function tmdbProxy(path, query = {}, signal) {
+  const { data } = await supabaseClient.auth.getSession();
+  const token = data?.session?.access_token || SUPABASE_ANON_KEY;
+  const response = await fetch(TMDB_PROXY_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ path, query }),
+    signal,
+  });
+  if (!response.ok) throw new Error(`TMDB proxy failed (${response.status})`);
+  return response.json();
+}
 
 // Mapa de gêneros TMDB (TV) -> gêneros do JustList
 const TMDB_GENRE_MAP = {
@@ -168,9 +177,8 @@ function mapTmdbProviderName(providerName) {
   const original = String(providerName || '').trim();
   const name = original.toLocaleLowerCase('pt-BR');
   if (!name) return '';
-  if (REMOVED_PLATFORM_NAMES.has(name)) return '';
+  if (isRemovedPlatformName(name)) return '';
   if (name.includes('universal+')) return 'Universal+';
-  if (name.includes('amazon channel')) return '';
 
   if (name.includes('netflix')) return 'Netflix';
   if (name.includes('amazon prime video') || name === 'prime video') return 'Prime Video';
@@ -291,13 +299,7 @@ function setTmdbPlatformStatus(message = '', state = 'info') {
 
 async function fetchTmdbWatchPlatforms(tmdbId, contentType, signal) {
   const endpoint = contentType === 'movie' ? 'movie' : 'tv';
-  const response = await fetch(
-    `${TMDB_BASE}/${endpoint}/${tmdbId}/watch/providers?api_key=${TMDB_API_KEY}`,
-    { signal },
-  );
-  if (!response.ok) throw new Error('TMDB watch providers failed');
-
-  const data = await response.json();
+  const data = await tmdbProxy(`${endpoint}/${tmdbId}/watch/providers`, {}, signal);
   const brazil = data.results && data.results.BR;
   if (!brazil) return [];
 
@@ -323,84 +325,6 @@ function applyTmdbPlatforms(platforms) {
     chip.classList.toggle('selected', selected);
     chip.setAttribute('aria-pressed', String(selected));
   });
-}
-
-// A coluna "platform" continua sendo texto no Supabase.
-// Para aceitar várias plataformas sem alterar o banco, novas séries são salvas como JSON.
-// Registros antigos com uma única plataforma também continuam compatíveis.
-function getSeriesPlatforms(item) {
-  if (!item) return [];
-
-  const normalizePlatforms = values => {
-    const cleaned = values.map(normalizePlatformName).filter(Boolean);
-    return [...new Set(cleaned)];
-  };
-
-  if (Array.isArray(item.platforms)) {
-    return normalizePlatforms(item.platforms);
-  }
-
-  if (Array.isArray(item.platform)) {
-    return normalizePlatforms(item.platform);
-  }
-
-  const raw = typeof item.platform === 'string' ? item.platform.trim() : '';
-  if (!raw) return [];
-
-  if (raw.startsWith('[')) {
-    try {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        return normalizePlatforms(parsed);
-      }
-    } catch (error) {
-      console.warn('Não foi possível interpretar as plataformas salvas:', error);
-    }
-  }
-
-  // Também reconhece listas antigas digitadas com vírgula, ponto e vírgula ou ||.
-  return normalizePlatforms(raw.split(/\s*(?:\|\||,|;)\s*/));
-}
-
-function serializePlatforms(platforms) {
-  return JSON.stringify([...new Set(platforms.map(normalizePlatformName).filter(Boolean))]);
-}
-
-function normalizeSeriesItem(item) {
-  if (!item || typeof item !== 'object') return null;
-
-  const name = String(item.name || '').trim().slice(0, 160);
-  if (!name) return null;
-
-  const contentType = getContentType(item);
-  const allowedOrigins = new Set(['China', 'Coreia', 'Espanha', 'EUA', 'Japão', 'Outros', 'Turquia']);
-  const genres = (Array.isArray(item.genres) ? item.genres : (item.genre ? [item.genre] : []))
-    .map(value => String(value).trim().slice(0, 60))
-    .filter(Boolean)
-    .slice(0, 20);
-  const platforms = getSeriesPlatforms(item)
-    .map(value => String(value).trim().slice(0, 80))
-    .filter(Boolean)
-    .slice(0, 20);
-  const year = Number.parseInt(item.year, 10);
-
-  const normalized = {
-    ...item,
-    id: item.id ?? createId(),
-    name,
-    content_type: contentType,
-    type: contentType === 'movie' ? 'Outros' : (allowedOrigins.has(item.type) ? item.type : 'Outros'),
-    genres: [...new Set(genres)],
-    platform: serializePlatforms(platforms),
-    synopsis: String(item.synopsis || '').trim().slice(0, 4000),
-    poster: normalizeImageUrl(item.poster),
-    year: Number.isFinite(year) && year >= 1870 && year <= 2200 ? year : null,
-  };
-
-  delete normalized.contentType;
-  delete normalized.genre;
-  delete normalized.platforms;
-  return normalized;
 }
 
 function readLocalSeries(...keys) {
@@ -514,10 +438,7 @@ async function tmdbSearch(query) {
   resultsBox.classList.add('visible');
 
   try {
-    const url = `${TMDB_BASE}/search/${endpoint}?api_key=${TMDB_API_KEY}&language=${TMDB_LANG}&query=${encodeURIComponent(query)}&page=1&include_adult=false`;
-    const res = await fetch(url, { signal: controller.signal });
-    if (!res.ok) throw new Error('TMDB request failed: ' + res.status);
-    const data = await res.json();
+    const data = await tmdbProxy(`search/${endpoint}`, { query, page: 1 }, controller.signal);
     if (requestKey !== tmdbLastQuery) return;
     renderTmdbResults(data.results || [], false, contentType);
   } catch (e) {
@@ -610,14 +531,10 @@ async function selectTmdbResult(tmdbId, contentType = getFormContentType()) {
   spinner.classList.add('visible');
 
   try {
-    const urlPt = `${TMDB_BASE}/${endpoint}/${tmdbId}?api_key=${TMDB_API_KEY}&language=${TMDB_LANG}`;
     setTmdbPlatformStatus('Buscando plataformas disponíveis no Brasil…');
 
     const [detailsResult, providersResult] = await Promise.allSettled([
-      fetch(urlPt, { signal: controller.signal }).then(response => {
-        if (!response.ok) throw new Error('TMDB details failed');
-        return response.json();
-      }),
+      tmdbProxy(`${endpoint}/${tmdbId}`, {}, controller.signal),
       fetchTmdbWatchPlatforms(tmdbId, normalizedType, controller.signal)
     ]);
 
@@ -653,6 +570,10 @@ async function selectTmdbResult(tmdbId, contentType = getFormContentType()) {
       const poster = normalizeImageUrl(`${TMDB_IMG_POSTER}${d.poster_path}`);
       currentPosterData = poster;
       showPosterPreview(poster);
+    } else {
+      // Sem pôster no TMDB: não herda o pôster do título anterior.
+      currentPosterData = null;
+      resetPosterUI();
     }
 
     const date = normalizedType === 'movie' ? d.release_date : d.first_air_date;
@@ -779,14 +700,14 @@ async function initializeAuth() {
   isAuthReady = true;
   syncAuthUi();
 
-  supabaseClient.auth.onAuthStateChange((event, session) => {
+  supabaseClient.auth.onAuthStateChange((_event, session) => {
+    const previousUserId = currentUser?.id ?? null;
     currentUser = session?.user || null;
     isAuthReady = true;
     syncAuthUi();
-    if (event === 'INITIAL_SESSION' || isInitialDataLoad) {
-      render();
-      return;
-    }
+    // INITIAL_SESSION, TOKEN_REFRESHED e o SIGNED_IN de revalidação ao focar a aba
+    // mantêm o mesmo usuário: só recarrega a lista quando a conta muda.
+    if ((currentUser?.id ?? null) === previousUserId) return;
     void refreshDataForCurrentUser();
   });
 }
@@ -915,101 +836,80 @@ async function refreshDataForCurrentUser() {
   const requestId = ++authDataRequestId;
   isLoading = true;
   series = [];
-  remoteDataOffset = 0;
-  totalRemoteData = null;
-  hasMoreRemoteData = false;
   isRemoteDataWritable = false;
   syncAuthUi();
   render();
 
   try {
-    await loadData();
-    syncPlatformOptionsFromSavedItems();
+    if (await loadData(requestId)) syncPlatformOptionsFromSavedItems();
   } catch (error) {
-    console.error(error);
-    showToast('Não foi possível carregar a sua lista.', 'error');
+    if (requestId === authDataRequestId) {
+      console.error(error);
+      showToast('Não foi possível carregar a sua lista.', 'error');
+    }
   } finally {
-    if (requestId !== authDataRequestId) return;
-    isLoading = false;
-    syncAuthUi();
-    render();
+    if (requestId === authDataRequestId) {
+      isLoading = false;
+      syncAuthUi();
+      render();
+    }
   }
 }
 
-async function loadData() {
+// Carrega a lista inteira em páginas. Retorna false (sem tocar no estado) se,
+// durante a espera, outra carga começou ou o usuário da sessão mudou.
+async function loadData(requestId) {
   if (!supabaseClient) {
     series = readLocalSeries(STORAGE_KEY);
-    remoteDataOffset = series.length;
-    totalRemoteData = series.length;
-    hasMoreRemoteData = false;
     updateAvailableYearRange(series);
-    return;
+    return true;
   }
 
   const userId = currentUser?.id;
   if (!userId) {
     series = [];
-    isRemoteDataWritable = false;
-    remoteDataOffset = 0;
-    totalRemoteData = 0;
-    hasMoreRemoteData = false;
     updateAvailableYearRange(series);
-    return;
+    return true;
   }
 
-  const pageOffset = remoteDataOffset;
-  const { data, error, count } = await supabaseClient
-    .from(SUPABASE_TABLE)
-    .select('*', { count: 'exact' })
-    .eq('user_id', userId)
-    .order('created_at', { ascending: false })
-    .range(pageOffset, pageOffset + DATA_PAGE_SIZE - 1);
+  const isStale = () => requestId !== authDataRequestId || currentUser?.id !== userId;
+  const items = [];
+  // Avança pelo tamanho real da página para não pular linhas se o servidor limitar max-rows.
+  for (let offset = 0; ;) {
+    const { data, error } = await supabaseClient
+      .from(SUPABASE_TABLE)
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: true })
+      .range(offset, offset + DATA_PAGE_SIZE - 1);
 
-  if (error) {
-    console.error(error);
-    isRemoteDataWritable = false;
-    series = readLocalSeries(getUserSnapshotKey());
-    remoteDataOffset = series.length;
-    totalRemoteData = series.length;
-    hasMoreRemoteData = false;
-    updateAvailableYearRange(series);
-    syncAuthUi();
-    showToast(
-      series.length
-        ? 'Supabase indisponível. Exibindo a última cópia salva.'
-        : 'Não foi possível carregar a lista do Supabase.',
-      'error',
-    );
-    return;
+    if (isStale()) return false;
+
+    if (error) {
+      console.error(error);
+      series = readLocalSeries(getUserSnapshotKey());
+      updateAvailableYearRange(series);
+      showToast(
+        series.length
+          ? 'Supabase indisponível. Exibindo a última cópia salva.'
+          : 'Não foi possível carregar a lista do Supabase.',
+        'error',
+      );
+      return true;
+    }
+
+    const page = data || [];
+    if (page.length === 0) break;
+    items.push(...page.map(normalizeSeriesItem).filter(Boolean));
+    offset += page.length;
   }
 
-  const page = (data || []).map(normalizeSeriesItem).filter(Boolean);
-  series = pageOffset === 0 ? page : [...series, ...page];
-  remoteDataOffset = pageOffset === 0
-    ? page.length
-    : Math.max(remoteDataOffset, pageOffset + page.length);
-  totalRemoteData = count ?? series.length;
-  hasMoreRemoteData = remoteDataOffset < totalRemoteData || (count === null && page.length === DATA_PAGE_SIZE);
+  series = items;
   updateAvailableYearRange(series);
   isRemoteDataWritable = true;
   saveRemoteSnapshot(series);
-  syncAuthUi();
-}
-
-async function loadMoreData() {
-  if (isLoadingMore || !hasMoreRemoteData || !supabaseClient || !currentUser) return;
-  isLoadingMore = true;
-  render();
-  try {
-    await loadData();
-    syncPlatformOptionsFromSavedItems();
-  } catch (error) {
-    console.error(error);
-    showToast('Não foi possível carregar mais títulos.', 'error');
-  } finally {
-    isLoadingMore = false;
-    render();
-  }
+  return true;
 }
 
 async function insertSeries(item) {
@@ -1199,7 +1099,6 @@ function render() {
 
   if (isLoading) {
     grid.innerHTML = renderSkeletons(12);
-    renderPaginationControls();
     return;
   }
 
@@ -1233,32 +1132,11 @@ function render() {
         <p>${t('noResultsDescription')}</p>
         <div class="empty-actions"><button class="btn btn-ghost" data-action="clear-all">${isEnglishLanguage() ? 'Clear filters and search' : 'Limpar filtros e pesquisa'}</button></div>
       </div>`;
-    renderPaginationControls();
     return;
   }
 
   grid.innerHTML = filtered.map((item, index) => renderCard(item, index)).join('');
-  renderPaginationControls();
   requestAnimationFrame(applyBadgeOverflow);
-}
-
-function renderPaginationControls() {
-  const container = document.getElementById('paginationControls');
-  if (!container) return;
-  const total = totalRemoteData > series.length
-    ? totalRemoteData
-    : series.length + (hasMoreRemoteData ? DATA_PAGE_SIZE : 0);
-  if (!hasMoreRemoteData) {
-    container.hidden = true;
-    container.innerHTML = '';
-    return;
-  }
-  container.hidden = false;
-  container.innerHTML = `
-    <span class="pagination-count">${escHtml(t('loadedCount', { shown: series.length, total }))}</span>
-    <button class="btn btn-ghost pagination-more" type="button" data-action="load-more" ${isLoadingMore ? 'disabled aria-busy="true"' : ''}>
-      ${isLoadingMore ? escHtml(t('loadingMore')) : escHtml(t('loadMore'))}
-    </button>`;
 }
 
 // ── BADGE OVERFLOW: mostra +N só quando não cabe ──
@@ -2386,7 +2264,6 @@ document.addEventListener('click', event => {
     else if (action === 'clear-filters') clearFilters();
     else if (action === 'clear-all') clearAll();
     else if (action === 'toggle-sidebar' || action === 'toggle-filters') toggleFilters();
-    else if (action === 'load-more') loadMoreData();
     else if (action === 'draw-random') drawRandomSeries();
     else if (action === 'toggle-auth') toggleAuth();
     else if (action === 'sign-in-google') signInWithGoogle();
@@ -2688,15 +2565,5 @@ if (typeof ResizeObserver !== 'undefined') {
   } catch (error) {
     console.error(error);
   }
-  try {
-    await loadData();
-    syncPlatformOptionsFromSavedItems();
-  } catch (error) {
-    console.error(error);
-    showToast('Não foi possível inicializar a lista.', 'error');
-  } finally {
-    isLoading = false;
-    isInitialDataLoad = false;
-    render();
-  }
+  await refreshDataForCurrentUser();
 })();
