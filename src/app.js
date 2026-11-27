@@ -22,6 +22,9 @@ import {
   translateValue,
 } from './i18n.js';
 
+// Ativa o CSS das fontes carregado como "print" no index.html (fora do caminho crítico).
+document.getElementById('webFonts')?.setAttribute('media', 'all');
+
 // ── STATE ──
 let series = [];
 const YEAR_MIN_DEFAULT = 1900;
@@ -49,6 +52,8 @@ let isRemoteDataWritable = false;
 let availableYearRange = { min: YEAR_MIN_DEFAULT, max: YEAR_MAX_DEFAULT };
 let authDataRequestId = 0;
 let pendingDeleteId = null;
+let hasAnimatedGrid = false; // a cascata de entrada da grade roda só na primeira carga
+let hasAnimatedEmpty = false; // idem para a arte do estado vazio
 
 const STORAGE_KEY = 'justlist_series_v1';
 const SNAPSHOT_KEY = 'justlist_series_snapshot_v1';
@@ -980,13 +985,22 @@ async function removeSeriesFromDb(id) {
 function toggleSidebar() {
   const sidebar = document.getElementById('sidebar');
   const overlay = document.getElementById('sidebarOverlay');
-  const button = document.getElementById('filterToggleBtn');
   const isOpen = sidebar.classList.toggle('open');
   overlay.classList.toggle('open', isOpen);
   overlay.setAttribute('aria-hidden', String(!isOpen));
-  button.setAttribute('aria-expanded', String(isOpen));
+  setMobileFilterButtonState(isOpen);
   syncPageInteractionState();
   if (isOpen) sidebar.focus();
+}
+
+// No celular o botão abre/fecha o drawer: rótulo e aria-expanded seguem o estado dele.
+function setMobileFilterButtonState(isOpen) {
+  const button = document.getElementById('filterToggleBtn');
+  if (!button) return;
+  button.setAttribute('aria-expanded', String(isOpen));
+  button.dataset.i18nLabel = isOpen ? 'hideFilters' : 'showFilters';
+  button.dataset.i18nTitle = isOpen ? 'hideFilters' : 'showFilters';
+  applyLanguage();
 }
 
 function setFiltersCollapsed(collapsed, persist = true) {
@@ -1022,7 +1036,7 @@ function loadSavedFiltersState() {
   let collapsed = false;
   try { collapsed = localStorage.getItem(FILTERS_COLLAPSED_KEY) === 'true'; } catch (error) { console.warn(error); }
   if (!mobileSidebarMedia.matches) setFiltersCollapsed(collapsed, false);
-  else document.getElementById('filterToggleBtn')?.setAttribute('aria-expanded', 'false');
+  else setMobileFilterButtonState(false);
 }
 
 function closeSidebar() {
@@ -1033,7 +1047,8 @@ function closeSidebar() {
   const overlay = document.getElementById('sidebarOverlay');
   overlay.classList.remove('open');
   overlay.setAttribute('aria-hidden', 'true');
-  button.setAttribute('aria-expanded', 'false');
+  // closeSidebar também roda no desktop (ex.: ao abrir um modal): lá o botão segue o recolhimento.
+  if (mobileSidebarMedia.matches) setMobileFilterButtonState(false);
   syncPageInteractionState();
   if (shouldRestoreFocus) button.focus({ preventScroll: true });
 }
@@ -1081,6 +1096,7 @@ function render() {
     const parts = Object.keys(counts).filter(type => counts[type]).map(type => `${counts[type]} ${labels[type]}`);
     document.getElementById('navCount').textContent = parts.join(' · ');
   }
+  renderHero(counts);
 
   const info = document.getElementById('resultsInfo');
   const hasFilters = searchQuery || filters.contentType.length || filters.type.length || filters.genre.length || filters.platform.length || isYearFilterActive();
@@ -1108,10 +1124,12 @@ function render() {
       ? t('emptyListDescription')
       : t('signInDescription');
     const emptyActionLabel = currentUser ? t('firstTitle') : t('signInOrCreate');
+    grid.toggleAttribute('data-enter', !hasAnimatedEmpty);
+    hasAnimatedEmpty = true;
     grid.innerHTML = `
-      <div class="empty-state" style="grid-column:1/-1">
-        <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/><path d="M7 8h10M7 11h6"/></svg>
-        <h3>${emptyTitle}</h3>
+      <div class="empty-state empty-state-welcome" style="grid-column:1/-1">
+        <div class="empty-art" aria-hidden="true"><span data-content-type="anime"></span><span data-content-type="movie"></span><span data-content-type="series"></span></div>
+        <h2>${emptyTitle}</h2>
         <p>${emptyDescription}</p>
         <div class="empty-actions">
           <button class="btn btn-primary" data-action="open-content-chooser">
@@ -1128,7 +1146,7 @@ function render() {
     grid.innerHTML = `
       <div class="empty-state" style="grid-column:1/-1">
         <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/><path d="M8 11h6M11 8v6"/></svg>
-        <h3>${t('noResults')}</h3>
+        <h2>${t('noResults')}</h2>
         <p>${t('noResultsDescription')}</p>
         <div class="empty-actions"><button class="btn btn-ghost" data-action="clear-all">${isEnglishLanguage() ? 'Clear filters and search' : 'Limpar filtros e pesquisa'}</button></div>
       </div>`;
@@ -1136,7 +1154,74 @@ function render() {
   }
 
   grid.innerHTML = filtered.map((item, index) => renderCard(item, index)).join('');
+  grid.toggleAttribute('data-enter', !hasAnimatedGrid);
+  hasAnimatedGrid = true;
   requestAnimationFrame(applyBadgeOverflow);
+}
+
+// ── HERO: contagem por tipo + fundo ambiente tirado do pôster mais recente ──
+function renderHero(counts) {
+  const hero = document.getElementById('listHero');
+  if (!hero) return;
+  const stats = document.getElementById('heroStats');
+  const labels = { series: t('series'), movie: t('movie'), anime: t('anime') };
+  stats.innerHTML = isLoading || series.length === 0
+    ? ''
+    : Object.keys(counts)
+      .filter(type => counts[type])
+      .map(type => `<span class="hero-stat" data-content-type="${type}"><strong>${counts[type]}</strong> ${escHtml(labels[type].toLowerCase())}</span>`)
+      .join('');
+
+  const featured = series.find(item => normalizeImageUrl(item.poster));
+  const posterUrl = featured ? normalizeImageUrl(featured.poster) : '';
+  if (hero.dataset.poster !== posterUrl) {
+    hero.dataset.poster = posterUrl;
+    hero.style.setProperty('--hero-poster', posterUrl ? `url("${posterUrl.replace(/["\\]/g, encodeURIComponent)}")` : 'none');
+  }
+}
+
+// ── TRANSIÇÃO CARD ↔ DETALHE (View Transitions) ──
+// Só com ponteiro: ações de teclado não animam. Sem suporte ou com
+// movimento reduzido, a atualização acontece direto.
+let detailSourceCard = null;
+
+function canMorphPoster(event) {
+  return Boolean(document.startViewTransition)
+    && event?.detail > 0
+    && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+}
+
+function morphPoster({ fromCard, toCard, update }) {
+  const root = document.documentElement;
+  if (fromCard) fromCard.querySelector('.card-poster-wrap')?.style.setProperty('view-transition-name', 'jl-poster');
+  root.classList.add('vt-modal');
+  if (!fromCard) root.classList.add('vt-detail-named');
+  const transition = document.startViewTransition(() => {
+    fromCard?.querySelector('.card-poster-wrap')?.style.removeProperty('view-transition-name');
+    root.classList.toggle('vt-detail-named', Boolean(fromCard));
+    toCard?.querySelector('.card-poster-wrap')?.style.setProperty('view-transition-name', 'jl-poster');
+    update();
+  });
+  transition.finished.finally(() => {
+    toCard?.querySelector('.card-poster-wrap')?.style.removeProperty('view-transition-name');
+    root.classList.remove('vt-modal', 'vt-detail-named');
+  });
+}
+
+function openDetailFromCard(id, event) {
+  const card = event.target.closest('.series-card');
+  detailSourceCard = card;
+  if (!card || !canMorphPoster(event)) { openDetail(id); return; }
+  morphPoster({ fromCard: card, update: () => openDetail(id) });
+}
+
+function closeDetailToCard(event) {
+  const card = detailSourceCard?.isConnected ? detailSourceCard : null;
+  detailSourceCard = null;
+  const modal = document.getElementById('detailModal');
+  const showsCardDetail = modal.querySelector('.detail-poster-wrap') && !modal.querySelector('.random-result-badge');
+  if (!card || !showsCardDetail || !canMorphPoster(event)) { closeModal('detailModal'); return; }
+  morphPoster({ toCard: card, update: () => closeModal('detailModal') });
 }
 
 // ── BADGE OVERFLOW: mostra +N só quando não cabe ──
@@ -1208,7 +1293,8 @@ function applyBadgeOverflow() {
 }
 
 function renderCard(s, idx) {
-  const delay = Math.min(idx || 0, 18) * 25;
+  // Intervalos que encolhem (60, 48, 38ms…) e teto de ~300ms: uma onda, não uma fila.
+  const delay = Math.round(300 * (1 - Math.pow(0.8, idx || 0)));
   const animStyle = `style="animation-delay:${delay}ms"`;
   const safeId = escHtml(String(s.id));
   const safeName = escHtml(s.name);
@@ -1557,9 +1643,9 @@ function handleSidebarBreakpointChange() {
     document.getElementById('sidebarOverlay').classList.remove('open');
     document.getElementById('sidebarOverlay').setAttribute('aria-hidden', 'true');
     const collapsed = document.querySelector('.app-layout')?.classList.contains('filters-collapsed');
-    document.getElementById('filterToggleBtn').setAttribute('aria-expanded', String(!collapsed));
+    setFiltersCollapsed(Boolean(collapsed), false);
   } else {
-    document.getElementById('filterToggleBtn').setAttribute('aria-expanded', 'false');
+    setMobileFilterButtonState(false);
   }
   syncPageInteractionState();
 }
@@ -1961,7 +2047,7 @@ function drawRandomSeries() {
   function finishDraw() {
     const selected = chooseRandomSeries(candidates, lastRandomSeriesId);
     lastRandomSeriesId = selected.id;
-    openDetail(selected.id, true);
+    revealDrawResult(selected.id);
     showToast(`${translateContentType(getContentType(selected))} sorteado: ${selected.name}`, 'success');
   }
 
@@ -1976,7 +2062,7 @@ function drawRandomSeries() {
       const selected = chooseRandomSeries(candidates, lastRandomSeriesId);
       lastRandomSeriesId = selected.id;
       randomDrawTimers.push(setTimeout(() => {
-        openDetail(selected.id, true);
+        revealDrawResult(selected.id);
         showToast(`${translateContentType(getContentType(selected))} sorteado: ${selected.name}`, 'success');
       }, 260));
       return;
@@ -1990,6 +2076,12 @@ function drawRandomSeries() {
     const countdown = document.getElementById('randomDrawCountdown');
     if (!modal.classList.contains('open') || !countdown) return;
     countdown.textContent = String(secondsLeft);
+    if (!prefersReducedMotion) {
+      countdown.animate([
+        { transform: 'scale(0.6)', opacity: 0, filter: 'blur(4px)' },
+        { transform: 'scale(1)', opacity: 1, filter: 'blur(0)' },
+      ], { duration: 320, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' });
+    }
     if (secondsLeft <= 0) {
       randomDrawTimers.push(setTimeout(() => {
         if (prefersReducedMotion) finishDraw();
@@ -2001,6 +2093,16 @@ function drawRandomSeries() {
   }
 
   runCountdown(3);
+}
+
+// Revelação do sorteio: crossfade entre a contagem e o resultado, em vez de troca seca.
+function revealDrawResult(id) {
+  const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  if (!document.startViewTransition || reduceMotion) { openDetail(id, true); return; }
+  const root = document.documentElement;
+  root.classList.add('vt-modal', 'vt-reveal');
+  document.startViewTransition(() => openDetail(id, true))
+    .finished.finally(() => root.classList.remove('vt-modal', 'vt-reveal'));
 }
 
 // ── DETAIL MODAL ──
@@ -2268,11 +2370,12 @@ document.addEventListener('click', event => {
     else if (action === 'toggle-auth') toggleAuth();
     else if (action === 'sign-in-google') signInWithGoogle();
     else if (action === 'open-content-chooser') openContentTypeChooser();
+    else if (action === 'close-modal' && actionTarget.dataset.modalId === 'detailModal') closeDetailToCard(event);
     else if (action === 'close-modal') closeModal(actionTarget.dataset.modalId);
     else if (action === 'load-poster-url') loadPosterFromUrl();
     else if (action === 'remove-poster') removePoster(event);
     else if (action === 'remove-mobile-filter') removeMobileFilter(actionTarget);
-    else if (action === 'open-series') openDetail(actionTarget.dataset.seriesId);
+    else if (action === 'open-series') openDetailFromCard(actionTarget.dataset.seriesId, event);
     else if (action === 'edit-series') openEditModal(actionTarget.dataset.seriesId);
     else if (action === 'confirm-delete' && pendingDeleteId !== null) deleteSeries(pendingDeleteId);
     else if (action === 'delete-series') {
@@ -2444,6 +2547,7 @@ document.getElementById('languageSelect').addEventListener('change', event => {
   setLanguage(event.target.value);
   sortFilterOptions();
   applyLanguage();
+  syncAuthUi();
   updateContentTypeFormUI(getFormContentType(), Boolean(editingId));
   updateFiltersClearBtn();
   render();
@@ -2474,7 +2578,7 @@ function updateThemeIcon() {
   const nextThemeLabel = isLight ? 'Ativar tema escuro' : 'Ativar tema claro';
   toggle.setAttribute('aria-label', nextThemeLabel);
   toggle.title = nextThemeLabel;
-  document.querySelector('meta[name="theme-color"]').content = isLight ? '#f5f5f5' : '#0d0d0d';
+  document.querySelector('meta[name="theme-color"]').content = isLight ? '#f6f4f1' : '#0a0a0b';
 }
 
 function closeLanguageMenu() {

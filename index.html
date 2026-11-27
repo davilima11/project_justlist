@@ -2,8 +2,8 @@
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#0d0d0d" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0a0a0b" />
   <meta name="color-scheme" content="dark light" />
   <meta name="description" content="Organize séries, filmes e animes em uma lista pessoal." />
   <meta property="og:title" content="JustList — Séries, Filmes e Animes" />
@@ -15,11 +15,13 @@
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' ws://localhost:* ws://127.0.0.1:* https://vwrjxsietwsybvpxmdvg.supabase.co wss://vwrjxsietwsybvpxmdvg.supabase.co; object-src 'none'; base-uri 'none'; form-action 'self'; worker-src 'self' blob:" />
   <title>JustList — Séries, Filmes e Animes</title>
-  <link rel="icon" type="image/png" href="./logo.png" />
-  <link rel="apple-touch-icon" href="./logo.png" />
+  <link rel="icon" type="image/png" sizes="96x96" href="./logo-96.png" />
+  <link rel="apple-touch-icon" href="./logo-180.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+  <!-- Fontes sem bloquear a renderização: o CSS entra como "print" e o app.js o ativa (a CSP não permite onload inline). -->
+  <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&amp;family=Geist+Mono:wght@500..600&amp;family=Instrument+Serif&amp;display=swap" />
+  <link id="webFonts" rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&amp;family=Geist+Mono:wght@500..600&amp;family=Instrument+Serif&amp;display=swap" media="print" />
   <link rel="stylesheet" href="./src/styles.css" />
 </head>
 <body>
@@ -30,7 +32,7 @@
 <header class="site-header">
 <nav aria-label="Cabeçalho principal">
   <a class="nav-logo" href="#mainContent" aria-label="JustList — ir para a lista">
-    <img class="nav-logo-mark" src="./logo.png" alt="" width="34" height="34" decoding="async" />
+    <img class="nav-logo-mark" src="./logo-96.png" alt="" width="36" height="36" decoding="async" fetchpriority="high" />
     <span class="nav-logo-text">Just<span>List</span></span>
   </a>
   <div class="nav-search">
@@ -48,8 +50,8 @@
       <span id="authButtonLabel">Conta</span>
     </button>
     <div class="language-picker">
-      <span class="sr-only" data-i18n="language">Idioma</span>
-      <button class="language-trigger" id="languageTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="Idioma" data-i18n-label="language">
+      <button class="language-trigger" id="languageTrigger" type="button" aria-haspopup="listbox" aria-expanded="false">
+        <span class="sr-only" data-i18n="language">Idioma</span>
         <span id="languageTriggerLabel">BR</span>
         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
       </button>
@@ -174,9 +176,14 @@
 
   <!-- MAIN CONTENT -->
   <main class="content" id="mainContent" tabindex="-1">
-    <h1 class="sr-only">Minha lista de séries, filmes, animes e leituras</h1>
+    <section class="list-hero" id="listHero" aria-labelledby="listHeroTitle">
+      <div class="list-hero-backdrop" aria-hidden="true"></div>
+      <p class="list-hero-eyebrow" data-i18n="heroEyebrow">Sua coleção</p>
+      <h1 class="list-hero-title" id="listHeroTitle" data-i18n="heroTitle">Minha lista</h1>
+      <p class="list-hero-stats" id="heroStats" aria-live="polite"></p>
+    </section>
     <div class="content-toolbar">
-      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <div class="toolbar-group">
         <button class="filter-toggle-btn" id="filterToggleBtn" aria-controls="sidebar" aria-expanded="true" data-action="toggle-filters" aria-label="Esconder filtros" data-i18n-label="hideFilters">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
           <span id="filterToggleLabel" data-i18n="filters">Filtros</span>
@@ -184,7 +191,7 @@
         </button>
         <div class="results-info" id="resultsInfo" role="status" aria-live="polite" aria-atomic="true"></div>
       </div>
-      <div style="display:flex;align-items:center;gap:10px">
+      <div class="toolbar-actions">
         <div class="view-toggle" role="group" aria-label="Modo de visualização">
           <button class="view-btn active" id="viewGrid" aria-pressed="true" data-view="grid" title="Grade" data-i18n-title="grid">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
