@@ -13,7 +13,7 @@
   <meta name="twitter:card" content="summary" />
   <meta name="twitter:image" content="https://justlist.dearkon.site/logo.png" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' ws://localhost:* ws://127.0.0.1:* https://vwrjxsietwsybvpxmdvg.supabase.co wss://vwrjxsietwsybvpxmdvg.supabase.co https://graphql.anilist.co https://api.tvmaze.com; object-src 'none'; base-uri 'none'; form-action 'self'; worker-src 'self' blob:" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' ws://localhost:* ws://127.0.0.1:* https://vwrjxsietwsybvpxmdvg.supabase.co wss://vwrjxsietwsybvpxmdvg.supabase.co https://graphql.anilist.co https://api.tvmaze.com; frame-src https://www.youtube-nocookie.com; object-src 'none'; base-uri 'none'; form-action 'self'; worker-src 'self' blob:" />
   <title>JustList — Séries, Filmes e Animes</title>
   <link rel="icon" type="image/png" sizes="96x96" href="./logo-96.png" />
   <link rel="apple-touch-icon" href="./logo-180.png" />
@@ -410,6 +410,11 @@
         </div>
         <div id="platformFieldHint" style="margin-top:7px;font-size:11px;color:var(--text-dim)">Selecione uma ou mais plataformas. Ao importar do TMDB, a disponibilidade no Brasil será marcada automaticamente.</div>
         <div id="tmdbPlatformStatus" style="display:none;margin-top:7px;font-size:11px;line-height:1.45"></div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" id="inputTrailerLabel" for="inputTrailer">Trailer</label>
+        <input class="form-input" id="inputTrailer" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Cole o link do YouTube (opcional)" data-i18n-placeholder="trailerPlaceholder" />
       </div>
 
       <div class="form-group">

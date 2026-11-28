@@ -13,6 +13,8 @@ import {
   normalizePlatformName,
   normalizeSeriesItem,
   normalizeSeriesName,
+  parseYouTubeKey,
+  pickTmdbTrailer,
   serializePlatforms,
 } from './utils.js';
 import {
@@ -670,6 +672,13 @@ function applyImportedPoster(poster) {
   }
 }
 
+const youTubeWatchUrl = key => (key ? `https://www.youtube.com/watch?v=${key}` : '');
+
+// Sem trailer na fonte o campo é limpo, para não herdar o trailer do título anterior.
+function applyImportedTrailer(key) {
+  document.getElementById('inputTrailer').value = youTubeWatchUrl(key);
+}
+
 // Os dados já vieram na busca, então escolher um resultado de reserva não faz nova requisição.
 function applyFallbackResult(result) {
   if (!result) return;
@@ -686,6 +695,7 @@ function applyFallbackResult(result) {
   document.getElementById('inputSynopsis').value = result.synopsis;
   applyImportedGenres(result.genres);
   applyImportedPoster(result.poster);
+  applyImportedTrailer(result.trailer?.site === 'youtube' ? parseYouTubeKey(result.trailer.id) : '');
   pendingTmdb = { year: result.year };
 
   // As fontes de reserva não informam plataformas: a seleção atual fica como está.
@@ -737,7 +747,7 @@ async function selectTmdbResult(tmdbId, contentType = getFormContentType()) {
     setTmdbPlatformStatus('Buscando plataformas disponíveis no Brasil…');
 
     const [detailsResult, providersResult] = await Promise.allSettled([
-      tmdbProxy(`${endpoint}/${tmdbId}`, {}, controller.signal),
+      tmdbProxy(`${endpoint}/${tmdbId}`, { append_to_response: 'videos' }, controller.signal),
       fetchTmdbWatchPlatforms(tmdbId, normalizedType, controller.signal)
     ]);
 
@@ -757,6 +767,7 @@ async function selectTmdbResult(tmdbId, contentType = getFormContentType()) {
     document.getElementById('inputSynopsis').value = d.overview || '';
     applyImportedGenres(mapTmdbGenres(d.genres || []));
     applyImportedPoster(d.poster_path ? normalizeImageUrl(`${TMDB_IMG_POSTER}${d.poster_path}`) : '');
+    applyImportedTrailer(pickTmdbTrailer(d.videos?.results));
 
     const date = normalizedType === 'movie' ? d.release_date : d.first_air_date;
     const importedYear = Number.parseInt((date || '').slice(0, 4), 10);
@@ -1863,7 +1874,10 @@ function closeModal(id) {
   overlay.classList.remove('open');
   overlay.setAttribute('aria-hidden', 'true');
   if (id === 'formModal') invalidateCatalogRequests();
-  if (id === 'detailModal') clearRandomDrawTimers();
+  if (id === 'detailModal') {
+    clearRandomDrawTimers();
+    stopTrailer();
+  }
   if (id === 'confirmModal') pendingDeleteId = null;
   syncPageInteractionState();
 
@@ -1904,6 +1918,7 @@ function openAddModal(contentType = 'series') {
     chip.setAttribute('aria-pressed', 'false');
   });
   document.getElementById('inputSynopsis').value = '';
+  document.getElementById('inputTrailer').value = '';
   document.getElementById('inputPosterUrl').value = '';
   document.getElementById('tmdbSearchInput').value = '';
   document.getElementById('tmdbResults').classList.remove('visible');
@@ -1941,6 +1956,7 @@ function openEditModal(id) {
   });
 
   document.getElementById('inputSynopsis').value = item.synopsis || '';
+  document.getElementById('inputTrailer').value = youTubeWatchUrl(parseYouTubeKey(item.trailer_key));
   document.getElementById('inputPosterUrl').value = '';
   document.getElementById('tmdbSearchInput').value = '';
   document.getElementById('tmdbResults').classList.remove('visible');
@@ -2005,6 +2021,14 @@ async function saveSeries() {
   if (genres.length === 0) { showToast('Selecione pelo menos um gênero.', 'error'); return; }
   if (platforms.length === 0) { showToast('Selecione pelo menos uma plataforma.', 'error'); return; }
 
+  const trailerInput = document.getElementById('inputTrailer');
+  const trailerKey = parseYouTubeKey(trailerInput.value);
+  if (trailerInput.value.trim() && !trailerKey) {
+    showToast(t('trailerInvalid'), 'error');
+    trailerInput.focus();
+    return;
+  }
+
   const existingItem = targetId
     ? series.find(item => String(item.id) === String(targetId))
     : null;
@@ -2024,6 +2048,9 @@ async function saveSeries() {
     poster: normalizeImageUrl(currentPosterData) || null,
     year
   };
+  // Só envia trailer_key quando há trailer ou quando é preciso apagar o que estava salvo:
+  // assim quem não usa trailer continua salvando mesmo antes de supabase/trailer.sql ser aplicado.
+  if (trailerKey || existingItem?.trailer_key) payload.trailer_key = trailerKey || null;
 
   const saveButton = document.getElementById('saveSeriesBtn');
   const saveLabel = document.getElementById('saveSeriesLabel');
@@ -2065,10 +2092,13 @@ async function saveSeries() {
     const errorText = String(error && (error.message || error.details || ''));
     const missingContentType = errorText.includes('content_type');
     const missingYear = errorText.includes('year');
+    const missingTrailer = errorText.includes('trailer_key');
     showToast(
       missingContentType
         ? 'Crie a coluna content_type no Supabase antes de salvar.'
-        : missingYear
+        : missingTrailer
+          ? t('trailerMissingColumn')
+          : missingYear
           ? 'Crie a coluna year no Supabase antes de salvar o ano.'
           : 'Erro ao salvar no Supabase.',
       'error'
@@ -2212,6 +2242,7 @@ function drawRandomSeries() {
     </div>`;
   document.getElementById('detailFooter').innerHTML = `
     <button class="btn btn-ghost" style="flex:1;justify-content:center" data-action="close-modal" data-modal-id="detailModal">Cancelar</button>`;
+  document.querySelector('#detailModal .modal').scrollTop = 0;
   openModal('detailModal');
 
   const totalSteps = Math.min(20, Math.max(12, candidates.length * 2));
@@ -2333,6 +2364,24 @@ function openDetail(id, fromRandomDraw = false) {
     } : null,
   ].filter(Boolean);
 
+  // O player só é criado no clique (play-trailer): abrir os detalhes não carrega o YouTube.
+  const trailerKey = parseYouTubeKey(s.trailer_key);
+  const trailerHtml = trailerKey ? `
+      <section class="detail-section">
+        <div class="detail-section-heading">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="m10 9 5 3-5 3z"/></svg>
+          ${t('trailer')}
+        </div>
+        <div class="detail-trailer">
+          <button type="button" class="detail-trailer-thumb" data-action="play-trailer" data-trailer-key="${escHtml(trailerKey)}" data-trailer-title="${escHtml(t('trailerTitle', { name: s.name }))}" aria-label="${escHtml(t('playTrailer', { name: s.name }))}">
+            <img src="https://i.ytimg.com/vi/${escHtml(trailerKey)}/hqdefault.jpg" alt="" loading="lazy" decoding="async" />
+            <span class="detail-trailer-play" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>
+            </span>
+          </button>
+        </div>
+      </section>` : '';
+
   const infoGridHtml = infoItems.map(item => `
     <div class="detail-info-item">
       <span class="detail-info-label">${escHtml(item.label)}</span>
@@ -2354,21 +2403,23 @@ function openDetail(id, fromRandomDraw = false) {
         ${infoGridHtml}
       </div>
 
-      <section class="detail-section">
-        <div class="detail-section-heading">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 15h4M7 11h10"/></svg>
-          ${t('platforms')}
-        </div>
-        <div class="detail-chip-list">${platformBadges}</div>
-      </section>
+      <div class="detail-section-pair">
+        <section class="detail-section">
+          <div class="detail-section-heading">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 15h4M7 11h10"/></svg>
+            ${t('platforms')}
+          </div>
+          <div class="detail-chip-list">${platformBadges}</div>
+        </section>
 
-      <section class="detail-section">
-        <div class="detail-section-heading">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41 11 3.83V3H4v7h.83l9.58 9.59a2 2 0 0 0 2.82 0l3.36-3.36a2 2 0 0 0 0-2.82Z"/><circle cx="7.5" cy="6.5" r=".5" fill="currentColor"/></svg>
-          ${t('genres')}
-        </div>
-        <div class="detail-chip-list">${genreBadges}</div>
-      </section>
+        <section class="detail-section">
+          <div class="detail-section-heading">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41 11 3.83V3H4v7h.83l9.58 9.59a2 2 0 0 0 2.82 0l3.36-3.36a2 2 0 0 0 0-2.82Z"/><circle cx="7.5" cy="6.5" r=".5" fill="currentColor"/></svg>
+            ${t('genres')}
+          </div>
+          <div class="detail-chip-list">${genreBadges}</div>
+        </section>
+      </div>
 
       <section class="detail-section">
         <div class="detail-section-heading">
@@ -2377,6 +2428,7 @@ function openDetail(id, fromRandomDraw = false) {
         </div>
         ${synopsisHtml}
       </section>
+${trailerHtml}
     </div>`;
 
   const detailManagementFooter = canManage() ? `
@@ -2390,6 +2442,9 @@ function openDetail(id, fromRandomDraw = false) {
       </button>` : `
       <button type="button" class="btn btn-ghost" style="flex:1;justify-content:center" data-action="close-modal" data-modal-id="detailModal">Fechar</button>`;
 
+  // O .modal é o contêiner que rola e é reaproveitado: cada título começa do topo.
+  document.querySelector('#detailModal .modal').scrollTop = 0;
+
   document.getElementById('detailFooter').innerHTML = fromRandomDraw
     ? `
       <button class="btn btn-random" style="flex:1;justify-content:center" data-action="draw-random">
@@ -2400,6 +2455,50 @@ function openDetail(id, fromRandomDraw = false) {
     : detailManagementFooter;
 
   openModal('detailModal');
+}
+
+// Troca a miniatura pelo player do youtube-nocookie (permitido em frame-src no CSP).
+function playTrailer(button) {
+  const key = parseYouTubeKey(button.dataset.trailerKey);
+  if (!key) return;
+  const iframe = document.createElement('iframe');
+  iframe.className = 'detail-trailer-frame';
+  iframe.src = `https://www.youtube-nocookie.com/embed/${key}?autoplay=1&rel=0`;
+  iframe.title = button.dataset.trailerTitle || t('trailer');
+  iframe.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+  iframe.allowFullscreen = true;
+  iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+  const trailerBox = button.closest('.detail-trailer');
+  button.replaceWith(iframe);
+
+  // Botão próprio de tela cheia, além do controle do YouTube. No iPhone a Fullscreen API
+  // não vale para iframes: lá o botão não aparece e fica o controle do próprio player.
+  if (document.fullscreenEnabled && trailerBox) {
+    const fullscreenButton = document.createElement('button');
+    fullscreenButton.type = 'button';
+    fullscreenButton.className = 'btn btn-ghost detail-trailer-fullscreen';
+    fullscreenButton.dataset.action = 'trailer-fullscreen';
+    fullscreenButton.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>${escHtml(t('trailerFullscreen'))}`;
+    const heading = trailerBox.closest('.detail-section')?.querySelector('.detail-section-heading');
+    if (heading) heading.append(fullscreenButton);
+    else trailerBox.after(fullscreenButton);
+  }
+  iframe.focus();
+}
+
+function openTrailerFullscreen() {
+  const frame = document.querySelector('#detailModal .detail-trailer-frame');
+  frame?.requestFullscreen?.().catch(error => {
+    console.warn('Não foi possível abrir o trailer em tela cheia:', error);
+    showToast(t('trailerFullscreenError'), 'error');
+  });
+}
+
+// Remove o player ao fechar os detalhes, para o som parar (e sai da tela cheia, se estiver nela).
+function stopTrailer() {
+  if (document.fullscreenElement?.classList.contains('detail-trailer-frame')) document.exitFullscreen?.().catch(() => {});
+  document.querySelectorAll('#detailModal .detail-trailer-frame, #detailModal .detail-trailer-fullscreen')
+    .forEach(element => element.remove());
 }
 
 // ── DELETE ──
@@ -2545,6 +2644,8 @@ document.addEventListener('click', event => {
     else if (action === 'open-content-chooser') openContentTypeChooser();
     else if (action === 'close-modal' && actionTarget.dataset.modalId === 'detailModal') closeDetailToCard(event);
     else if (action === 'close-modal') closeModal(actionTarget.dataset.modalId);
+    else if (action === 'play-trailer') playTrailer(actionTarget);
+    else if (action === 'trailer-fullscreen') openTrailerFullscreen();
     else if (action === 'load-poster-url') loadPosterFromUrl();
     else if (action === 'remove-poster') removePoster(event);
     else if (action === 'remove-mobile-filter') removeMobileFilter(actionTarget);

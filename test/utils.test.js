@@ -14,6 +14,8 @@ import {
   normalizePlatformName,
   normalizeSeriesItem,
   normalizeSeriesName,
+  parseYouTubeKey,
+  pickTmdbTrailer,
   serializePlatforms,
   stripHtml,
 } from '../src/utils.js';
@@ -163,4 +165,54 @@ test('mapTvmazeShow lê país da emissora ou do streaming e limpa a sinopse', ()
 
   const global = mapTvmazeShow({ name: 'Global', webChannel: { name: 'Netflix', country: null } });
   assert.equal(global.origin, '');
+});
+
+test('parseYouTubeKey aceita a chave e os formatos de link do YouTube', () => {
+  const key = 'dQw4w9WgXcQ';
+  for (const value of [
+    key,
+    `  ${key}  `,
+    `https://www.youtube.com/watch?v=${key}&t=42s`,
+    `youtube.com/watch?v=${key}`,
+    `https://m.youtube.com/watch?feature=share&v=${key}`,
+    `https://music.youtube.com/watch?v=${key}`,
+    `https://youtu.be/${key}?si=abc`,
+    `https://www.youtube.com/embed/${key}?autoplay=1`,
+    `https://www.youtube-nocookie.com/embed/${key}`,
+    `https://youtube.com/shorts/${key}`,
+  ]) {
+    assert.equal(parseYouTubeKey(value), key, value);
+  }
+});
+
+test('parseYouTubeKey rejeita links que não são do YouTube e chaves inválidas', () => {
+  for (const value of [
+    '',
+    null,
+    'curto',
+    'dQw4w9WgXcQ"><script>',
+    'https://vimeo.com/watch?v=dQw4w9WgXcQ',
+    'https://evil.com/youtube.com/watch?v=dQw4w9WgXcQ',
+    'https://youtube.com.evil.com/watch?v=dQw4w9WgXcQ',
+    'https://www.youtube.com/watch?v=curto',
+    'javascript:alert(1)',
+  ]) {
+    assert.equal(parseYouTubeKey(value), '', String(value));
+  }
+});
+
+test('pickTmdbTrailer prefere trailer oficial em português e ignora o que não é YouTube', () => {
+  const video = (key, extra) => ({ key: key.padEnd(11, 'x'), site: 'YouTube', type: 'Trailer', official: true, iso_639_1: 'en', ...extra });
+  assert.equal(pickTmdbTrailer([
+    video('teaserpt', { type: 'Teaser', iso_639_1: 'pt' }),
+    video('trailerEn'),
+    video('trailerPt', { iso_639_1: 'pt' }),
+    video('fanmadePt', { official: false, iso_639_1: 'pt' }),
+    video('vimeoPt', { site: 'Vimeo', iso_639_1: 'pt' }),
+  ]), 'trailerPtxx');
+  assert.equal(pickTmdbTrailer([video('clipe', { type: 'Clip' }), video('teaser', { type: 'Teaser' })]), 'teaserxxxxx');
+  assert.equal(pickTmdbTrailer([video('fanmade', { official: false }), video('oficialJa', { iso_639_1: 'ja' })]), 'oficialJaxx');
+  assert.equal(pickTmdbTrailer([video('clipe', { type: 'Clip' })]), '');
+  assert.equal(pickTmdbTrailer([{ key: 'bad', site: 'YouTube', type: 'Trailer' }]), '');
+  assert.equal(pickTmdbTrailer(undefined), '');
 });

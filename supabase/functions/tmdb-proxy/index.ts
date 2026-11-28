@@ -6,8 +6,8 @@
 // Rotas suportadas (todas via POST com corpo JSON):
 //   { path: "search/tv",     query: { ... } }
 //   { path: "search/movie",  query: { ... } }
-//   { path: "tv/{id}",                       query: { ... } }
-//   { path: "movie/{id}",                    query: { ... } }
+//   { path: "tv/{id}",                       query: { append_to_response?: "videos" } }
+//   { path: "movie/{id}",                    query: { append_to_response?: "videos" } }
 //   { path: "tv/{id}/watch/providers",       query: { ... } }
 //   { path: "movie/{id}/watch/providers",    query: { ... } }
 //
@@ -79,6 +79,11 @@ Deno.serve(async (req: Request) => {
       const value = (query as Record<string, unknown>)[name];
       if (typeof value === 'string' || typeof value === 'number') mergedQuery.set(name, String(value));
     }
+  }
+  // Vídeos (trailers) só nos detalhes; sem isso o language=pt-BR filtraria para vídeos em português.
+  if ((query as Record<string, unknown> | undefined)?.append_to_response === 'videos') {
+    mergedQuery.set('append_to_response', 'videos');
+    mergedQuery.set('include_video_language', 'pt,en,null');
   }
   mergedQuery.set('api_key', apiKey);
   mergedQuery.set('language', 'pt-BR');

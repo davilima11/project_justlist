@@ -91,6 +91,14 @@ const messages = {
     poster: 'Capa / pôster',
     load: 'Carregar',
     synopsis: 'Sinopse',
+    trailer: 'Trailer',
+    trailerPlaceholder: 'Cole o link do YouTube (opcional)',
+    trailerInvalid: 'Link do trailer inválido. Use um link do YouTube.',
+    trailerMissingColumn: 'Crie a coluna trailer_key no Supabase (supabase/trailer.sql) antes de salvar o trailer.',
+    playTrailer: 'Assistir ao trailer de {name}',
+    trailerTitle: 'Trailer de {name}',
+    trailerFullscreen: 'Tela cheia',
+    trailerFullscreenError: 'Não foi possível abrir o trailer em tela cheia.',
     selectOrigin: 'Selecione a origem',
   },
   en: {
@@ -176,6 +184,14 @@ const messages = {
     poster: 'Cover / poster',
     load: 'Load',
     synopsis: 'Synopsis',
+    trailer: 'Trailer',
+    trailerPlaceholder: 'Paste a YouTube link (optional)',
+    trailerInvalid: 'Invalid trailer link. Use a YouTube link.',
+    trailerMissingColumn: 'Create the trailer_key column in Supabase (supabase/trailer.sql) before saving the trailer.',
+    playTrailer: 'Watch the trailer for {name}',
+    trailerTitle: 'Trailer for {name}',
+    trailerFullscreen: 'Fullscreen',
+    trailerFullscreenError: 'Could not open the trailer in fullscreen.',
     selectOrigin: 'Select an origin',
   },
 };
@@ -264,6 +280,7 @@ export function applyLanguage() {
     '#authSubmitLabel': 'sendLink',
     '#formPosterLabel': 'poster',
     '#inputSynopsisLabel': 'synopsis',
+    '#inputTrailerLabel': 'trailer',
   };
   Object.entries(textTargets).forEach(([selector, key]) => {
     const element = document.querySelector(selector);

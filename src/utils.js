@@ -293,3 +293,45 @@ export function mapTvmazeShow(show) {
     trailer: null,
   };
 }
+
+const YOUTUBE_KEY = /^[A-Za-z0-9_-]{11}$/;
+
+// Aceita a chave sozinha ou um link do YouTube (watch, youtu.be, embed, shorts, live, music)
+// e devolve só a chave de 11 caracteres; qualquer outra coisa vira ''.
+export function parseYouTubeKey(value) {
+  const candidate = String(value || '').trim();
+  if (!candidate) return '';
+  if (YOUTUBE_KEY.test(candidate)) return candidate;
+
+  let url;
+  try {
+    url = new URL(/^https?:\/\//i.test(candidate) ? candidate : `https://${candidate}`);
+  } catch {
+    return '';
+  }
+  const host = url.hostname.toLowerCase().replace(/^(?:www|m|music)\./, '');
+  let key = '';
+  if (host === 'youtu.be') {
+    key = url.pathname.split('/')[1];
+  } else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+    key = url.pathname === '/watch'
+      ? url.searchParams.get('v')
+      : url.pathname.match(/^\/(?:embed|shorts|live|v)\/([^/?#]+)/)?.[1];
+  }
+  return YOUTUBE_KEY.test(key || '') ? key : '';
+}
+
+// Escolhe o trailer em `videos.results` do TMDB: só YouTube, Trailer antes de Teaser,
+// oficial antes de não oficial e português antes de inglês e dos demais.
+export function pickTmdbTrailer(videos) {
+  if (!Array.isArray(videos)) return '';
+  const typeRank = { Trailer: 0, Teaser: 1 };
+  const languageRank = language => (language === 'pt' ? 0 : language === 'en' ? 1 : 2);
+  const best = videos
+    .filter(video => video && video.site === 'YouTube' && video.type in typeRank && YOUTUBE_KEY.test(video.key || ''))
+    .sort((a, b) =>
+      typeRank[a.type] - typeRank[b.type]
+      || Number(Boolean(b.official)) - Number(Boolean(a.official))
+      || languageRank(a.iso_639_1) - languageRank(b.iso_639_1))[0];
+  return best ? best.key : '';
+}

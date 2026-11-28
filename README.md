@@ -10,6 +10,7 @@ Publicado em **https://justlist.dearkon.site/**.
 - visualização em grade ou lista e sorteio entre os resultados filtrados;
 - importação de metadados do TMDB para séries, filmes e animes, com as plataformas disponíveis no Brasil marcadas automaticamente;
 - busca de reserva quando o TMDB não encontra o título: AniList para animes e TVmaze para séries (nesses casos as plataformas são marcadas manualmente);
+- trailer do YouTube: preenchido na importação do TMDB ou do AniList, ou colado à mão no formulário, e tocado nos detalhes (o player só carrega no clique);
 - origem (país) para séries, filmes e animes, exibida no card, nos detalhes e nos filtros;
 - pôster por arquivo ou URL, com validação, redimensionamento e conversão para WebP;
 - tema claro/escuro, layout responsivo e navegação por teclado;
@@ -55,6 +56,7 @@ public/                       logos, robots.txt e sitemap.xml
 supabase/functions/tmdb-proxy/  Edge Function que esconde a chave do TMDB
 supabase/multi-user-rls.sql   migração e políticas privadas por usuário
 supabase/year-filter.sql      coluna e índice opcionais para o filtro por ano
+supabase/trailer.sql          coluna trailer_key para o trailer de cada título
 supabase/remove-unused-series-columns.sql  limpeza opcional de colunas antigas
 .github/workflows/            build e deploy do GitHub Pages
 ```
@@ -159,10 +161,19 @@ No **Table Editor → series**, confirme se existe a coluna `year` do tipo `int4
 
 Essa alteração não muda as políticas RLS: o `user_id` continua separando as listas de cada conta.
 
+### 8.1.1. Ativar os trailers
+
+Para salvar trailers, a tabela `series` precisa da coluna `trailer_key` (texto com a chave de 11 caracteres
+do vídeo no YouTube). Execute o conteúdo de [`supabase/trailer.sql`](supabase/trailer.sql) no **SQL Editor**.
+A coluna é opcional e nula: sem ela o site continua funcionando, só não salva trailer. As políticas RLS não mudam.
+
+O proxy do TMDB também precisa estar na versão que repassa `append_to_response=videos`; publique de novo
+`supabase/functions/tmdb-proxy` depois de atualizar o código.
+
 ### 8.2. Remover colunas antigas não utilizadas
 
 O site utiliza apenas `id`, `name`, `type` (origem), `genres`, `platform`, `synopsis`, `poster`, `created_at`,
-`content_type`, `year` e `user_id`. As colunas `tmdb_id`, `author`, `chapters`, `current_chapter`,
+`content_type`, `year`, `trailer_key` e `user_id`. As colunas `tmdb_id`, `author`, `chapters`, `current_chapter`,
 `reading_status` e `publication_status` não são usadas.
 
 Antes de remover qualquer coluna, faça um backup da tabela `public.series`. Depois, execute o conteúdo de
@@ -223,6 +234,10 @@ e o TVmaze (`https://api.tvmaze.com`), que não exigem chave. Esses dois hosts s
 únicos liberados, além do Supabase, no `connect-src` da Content Security Policy do
 `index.html`. Se o AniList limitar as buscas (HTTP 429), o app espera o tempo indicado
 antes de tentar de novo.
+
+O trailer é tocado num `<iframe>` de `https://www.youtube-nocookie.com`, o único host liberado em
+`frame-src`. O player só é criado quando a pessoa clica na miniatura (`https://i.ytimg.com`) e é removido
+ao fechar os detalhes.
 
 Conteúdo dinâmico de todas as fontes é escapado antes de entrar no HTML e a página
 aplica uma Content Security Policy restritiva.

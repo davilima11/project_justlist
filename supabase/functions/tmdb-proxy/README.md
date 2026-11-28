@@ -44,6 +44,9 @@ O `src/app.js` faz POSTs no formato:
 ```
 
 O proxy injeta `api_key`, `language=pt-BR`, `include_adult=false` e retorna o JSON do TMDB.
+Da query recebida só passam `query`, `page` e `append_to_response` quando o valor é exatamente `videos`
+(nos detalhes `tv/{id}` e `movie/{id}`); nesse caso o proxy também envia `include_video_language=pt,en,null`,
+para que os trailers em inglês não sejam filtrados pelo `language=pt-BR`.
 
 ## Pontos do código que mudaram
 
